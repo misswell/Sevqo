@@ -293,3 +293,12 @@
 | 9.3 截断状态透出 | `doc_meta` 命令 + 详情页显示「已索引正文 N 字符 / 正文较长已索引前 N 字符」 |
 
 **仍未完成（下一批，如实）**：file_revision 全量表机制（当前以 purge→rebuild + 单元状态承担等价语义，旧数据不保留）；视频批量推理与 sidecar 取消协议；RAM Budget 调度；搜索 Top-K；Office/EPUB 解析器。
+
+## 2026-11-07 发版：v0.1.11（首个自托管 runner 版本）
+
+- v0.1.8/v0.1.9/v0.1.10/v0.1.11 四次发版工作流连续被秒取消的根因查明：**GitHub Free 账号无付款方式、默认消费上限 $0，托管 macOS runner 的累计用量（$128.66）触顶后账号下所有运行被系统取消**，与代码无关。
+- 解法：在本机注册自托管 runner `guofeng-mac`（labels: self-hosted/macOS/ARM64），ci.yml 与 release.yml 全部 job 切到 `runs-on: self-hosted`，构建零计费。安全配套：ci.yml 移除 `pull_request` 触发（公共仓库 fork 代码不得在自托管机执行）。
+- 自托管适配三连修：移除 npm/rust 缓存步骤（本机 3.7GB npm 缓存上传卡死 post 步骤）；移除 setup-python（自托管 macOS 写 /Users/runner 无权限），改本机 Homebrew Python 3.12 + venv 跑 pytest/ruff；release 门禁 pytest 改在 inference/ 内收集。
+- v0.1.11 内容 = 0.1.8（向量损坏边界/压缩语义/keyword_only/moments 精确查询/排除对账/模型绑定）+ 0.1.9（IntegrityChecker/延迟清理/连续写入/门禁转硬）+ 0.1.10（P2 清尾）+ 0.1.11（BLAKE3 指纹/scope_rules_hash/截断状态 UI）。
+- 复核 7 个产物：双架构 dmg 挂载后包内 `Sevqo.app` `The validate action worked!`、`lipo -archs` 分别 arm64/x86_64、`CFBundleShortVersionString` 0.1.11；双更新包 minisign 验签 `Signature and comment signature verified`（trusted comment `version:0.1.11`）；`latest.json` 版本 0.1.11、notes 非空、双平台签名与 `.sig` 逐字一致。
+- 运维提示：runner 以 `nohup ./run.sh` 方式常驻；Mac 重启后需重新执行 `cd ~/actions-runner && ./run.sh`（或自行 `sudo ./svc.sh install` 装成系统服务）。
