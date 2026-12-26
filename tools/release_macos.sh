@@ -172,8 +172,7 @@ log "打包 updater 归档"
 mkdir -p "$up_dir"
 rm -f "$archive" "$archive.sig"
 # 归档里放 .app 本体，安装时由 updater 插件解开替换
-tar -czf "$archive" -C "$(dirname "$app")" "$(basename "$app")"
-tar -tzf "$archive" | head -3
+bash "$root/tools/pack_updater_archive.sh" "$app" "$archive"
 
 log "用 minisign 私钥签名更新包"
 # --app-version 把版本写进签名的 trusted comment，清单里换版本号也配不上这份签名
@@ -196,6 +195,7 @@ jq -n \
   --arg platform "darwin-$arch" \
   '{version:$version, notes:$notes, pub_date:$pub_date, platforms:{($platform):{signature:$signature, url:$url}}}' \
   >"$up_dir/latest.json"
+python3 "$root/tools/validate_updater_archive.py" --manifest "$up_dir/latest.json" "$arch"
 
 log "产物清单"
 ls -lh "$dmg" "$archive" "$archive.sig" "$up_dir/latest.json"

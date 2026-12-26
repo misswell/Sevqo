@@ -162,14 +162,17 @@ xcrun stapler validate /tmp/m/<App>.app        # ← 这条才是"票据真进�
 codesign --verify --deep --strict -vvv /tmp/m/<App>.app
 codesign -dv --verbose=4 /tmp/m/<App>.app | grep -E 'Authority|Timestamp|flags'   # 要看到 0x10000(runtime)
 spctl --assess --type open -vvv /tmp/m/<App>.app
+python3 tools/validate_updater_archive.py <App>_<tag>_macos_<arch>.app.tar.gz
 tar -xzf <App>_<tag>_macos_<arch>.app.tar.gz -C /tmp/u && xcrun stapler validate /tmp/u/<App>.app
 lipo -archs /tmp/u/<App>.app/Contents/MacOS/*   # 架构要和文件名里那个 arch 一致
 ```
 
+v0.1.13 的首批更新归档包含 AppleDouble 条目 `._Sevqo.app`，系统 tar 列表和解包时会隐藏它，Tauri 安装时却会失败。两个架构都要用上面的 Python 检查原始成员。用独立数据和临时应用副本走一次线上检查、安装、重启和搜索，核对新版本、原设置和向量记录。
+
 从 GitHub 直连下载可能很慢，挂后台跑，别因此跳过第 2 步。
 dry run 没有 Release 可拉，就验 Runner 上传的 artifact：`gh run download <run-id> -D /tmp/x`，
 里面是 `.dmg` / `.app.tar.gz` / `.sig`，同样跑 `stapler validate` 和 `codesign -dv --verbose=4`；
-`.sig` 是 base64 套 base64，解开后拿它的 minisign key id 跟配置里的 `pubkey` 对一遍，
+`.sig` 文件已编码，清单的 signature 字段必须直接使用该文件去掉末尾换行后的原文。用 `python3 tools/validate_updater_archive.py --manifest /tmp/x/latest.json aarch64 x86_64` 核对线上清单与同目录签名。解开后拿它的 minisign key id 跟配置里的 `pubkey` 对一遍，
 再看 trusted comment 里的 `version:` 是不是配置文件那个版本——这两条对上，应用内更新才会认这个包。
 构建目录里那个 `notarization.json` 常常是上一版残留，不能当证据。
 

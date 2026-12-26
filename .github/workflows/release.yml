@@ -325,6 +325,7 @@ jobs:
             --argjson platforms "$platform_json" \
             '{version:$version,notes:($notes|rtrimstr("\n")),pub_date:$pub_date,platforms:$platforms}' \
             >release/latest.json
+          python3 tools/validate_updater_archive.py --manifest release/latest.json aarch64 x86_64
           # notes 是更新卡片上唯一的说明文字，空字符串会显示成一片空白
           jq -e '.notes | length > 0' release/latest.json >/dev/null \
             || { echo 'latest.json 的 notes 是空的' >&2; exit 1; }

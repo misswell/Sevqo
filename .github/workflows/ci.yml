@@ -55,6 +55,8 @@ jobs:
       # macOS 上会尝试写 /Users/runner，无权限）。
       - name: 模型下载清单、校验和续传回归
         run: python3 -m unittest discover -s tools -p 'test_fetch_model.py'
+      - name: macOS 更新归档结构回归
+        run: python3 -m unittest discover -s tools -p 'test_updater_archive.py'
       - name: 安装测试所需轻量依赖（不含 torch）
         run: python3 -m venv .venv-ci && .venv-ci/bin/pip install --quiet numpy pillow pypdf pytest ruff
       - name: ruff（语法与 pyflakes 级）

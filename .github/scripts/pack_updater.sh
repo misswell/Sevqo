@@ -22,7 +22,7 @@ archive="$root/release/Sevqo_${RELEASE_TAG}_macos_${ARCH}.app.tar.gz"
 rm -f "$archive" "$archive.sig"
 
 echo "==> 打包 $archive"
-tar -czf "$archive" -C "$(dirname "$app")" "$(basename "$app")"
+bash "$root/tools/pack_updater_archive.sh" "$app" "$archive"
 
 echo "==> minisign 签名"
 cargo tauri signer sign \
