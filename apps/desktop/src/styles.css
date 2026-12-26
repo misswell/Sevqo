@@ -310,8 +310,15 @@ textarea {
 }
 
 .side-foot {
+  display: flex;
+  gap: var(--sp-2);
   padding: var(--sp-4) var(--sp-5);
   border-top: 1px solid var(--border-soft);
+}
+
+.side-foot .btn {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .card {
@@ -1620,6 +1627,7 @@ details.maintenance {
 }
 
 dialog.sheet-backdrop,
+dialog.confirm-backdrop,
 dialog.player-backdrop {
   margin: 0;
   width: 100%;
@@ -1636,6 +1644,28 @@ dialog:not([open]) {
 dialog::backdrop {
   background: transparent;
 }
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  padding: var(--sp-5);
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.confirm-card {
+  width: min(100%, 420px);
+  max-height: 100%;
+  overflow: auto;
+  padding: var(--sp-6);
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-3);
+}
+.confirm-card h2 { margin: 0; font-size: 16px; }
+.confirm-card p { margin: var(--sp-4) 0 var(--sp-6); color: var(--text-dim); line-height: 1.6; overflow-wrap: anywhere; }
+.confirm-actions { display: flex; justify-content: flex-end; gap: var(--sp-3); flex-wrap: wrap; }
 .sheet-status {
   flex-shrink: 0;
   max-height: 24vh;

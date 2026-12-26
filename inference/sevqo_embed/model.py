@@ -89,6 +89,9 @@ class EmbeddingBackend:
         return [row.tolist() for row in arr]
 
     def _encode(self, inputs, prompt_name: str | None = None):
+        # A freshly started or recycled sidecar can receive embed before info.
+        # Keep PDF extraction and video probing independent of model loading.
+        self.load()
         return self.model.encode(
             inputs,
             prompt_name=prompt_name,

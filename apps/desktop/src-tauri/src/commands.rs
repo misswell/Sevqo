@@ -1634,39 +1634,35 @@ fn incremental_pass(st: &Arc<AppState>, app: &AppHandle) -> Res<bool> {
 // ------------------------------------------------------------------ windows
 
 #[tauri::command]
-pub fn spotlight_toggle(app: AppHandle) {
-    toggle_window(&app, "spotlight");
+pub fn spotlight_toggle(app: AppHandle) -> Res<()> {
+    let Some(panel) = app.get_webview_window("spotlight") else {
+        return show_main(app);
+    };
+    if panel.is_visible().map_err(es)? {
+        return panel.hide().map_err(es);
+    }
+    panel.center().map_err(es)?;
+    panel.show().map_err(es)?;
+    panel.set_focus().map_err(es)
 }
 
 #[tauri::command]
-pub fn spotlight_hide(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("spotlight") {
-        let _ = w.hide();
+pub fn spotlight_hide(app: AppHandle) -> Res<()> {
+    if let Some(panel) = app.get_webview_window("spotlight") {
+        panel.hide().map_err(es)?;
     }
+    Ok(())
 }
 
 #[tauri::command]
-pub fn show_main(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+pub fn show_main(app: AppHandle) -> Res<()> {
+    let main = app.get_webview_window("main").ok_or("主窗口不可用")?;
+    if main.is_minimized().map_err(es)? {
+        main.unminimize().map_err(es)?;
     }
-    if let Some(w) = app.get_webview_window("spotlight") {
-        let _ = w.hide();
-    }
-}
-
-pub fn toggle_window(app: &AppHandle, label: &str) {
-    if let Some(w) = app.get_webview_window(label) {
-        if w.is_visible().unwrap_or(false) {
-            let _ = w.hide();
-        } else {
-            let _ = w.center();
-            let _ = w.show();
-            let _ = w.set_always_on_top(true);
-            let _ = w.set_focus();
-        }
-    }
+    main.show().map_err(es)?;
+    main.set_focus().map_err(es)?;
+    spotlight_hide(app)
 }
 
 /// One place that turns a data directory into `(paths, settings, db)`.

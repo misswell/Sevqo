@@ -178,6 +178,16 @@ fn main() {
     };
 
     println!("== runtime");
+    // Like a fresh desktop search, issue an embedding before any info request.
+    let qv = search::query_vector(&client, "日落时的海滩", settings.infer_batch);
+    match &qv {
+        Ok(vector) => t.check(
+            "cold search before info",
+            vector.len() == settings.vector_dim,
+            format!("dim={}", vector.len()),
+        ),
+        Err(e) => t.bad("cold search before info", e),
+    }
     match client.load() {
         Ok(rt) => t.ok(
             "sidecar",
@@ -306,7 +316,6 @@ fn main() {
     }
 
     let mut sunset_vec: Option<Vec<f32>> = None;
-    let qv = search::query_vector(&client, "日落时的海滩", settings.infer_batch);
     match qv {
         Ok(v) => {
             sunset_vec = Some(v.clone());

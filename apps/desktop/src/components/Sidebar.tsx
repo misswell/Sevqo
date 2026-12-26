@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { labels } from '../i18n';
 import { formatBytes, formatNumber } from '../format';
 import type { Backend } from '../useBackend';
-import { GearIcon } from './Icons';
+import { GearIcon, SearchIcon } from './Icons';
 import { Btn, Note } from './ui';
 import { IndexCard } from './IndexCard';
 import { ModelCard } from './ModelCard';
@@ -84,6 +84,10 @@ export function Sidebar({ backend, onOpenSettings }: SidebarProps): ReactElement
       </div>
 
       <footer className="side-foot">
+        <Btn tone="ghost" full onClick={backend.toggleSpotlight} title={backend.settings?.globalShortcut}>
+          <SearchIcon size={13} />
+          <span>{labels.sidebar.spotlight}</span>
+        </Btn>
         <Btn tone="ghost" full onClick={onOpenSettings} disabled={!backend.settings}>
           <GearIcon size={13} />
           <span>{labels.sidebar.settings}</span>

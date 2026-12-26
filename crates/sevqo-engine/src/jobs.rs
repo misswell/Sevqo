@@ -768,6 +768,8 @@ impl Indexer {
         if self.db.has_active_vector(EmbedRowKind::Image, f.id)? {
             return Ok(Prepared::Indexed);
         }
+        // A later coalesced write can preserve both size and modification time.
+        self.note_fingerprint(f);
         let row = self.db.reserve_vec_row(EmbedRowKind::Image, f.id, f.id)?;
         let k = key(row, EmbedRowKind::Image, f.id);
         let thumb = self.paths.thumb_path(&f.path);
@@ -1365,6 +1367,22 @@ mod tests {
         let expr = crate::segment::match_expression(&req.query).unwrap();
         let hits = h.db.keyword_search(&expr, &req, 10).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn newly_prepared_image_records_its_content_fingerprint() {
+        let h = harness();
+        let root =
+            h.db.add_root(&h.dir.path().to_string_lossy(), "test")
+                .unwrap();
+        let path = h.dir.path().join("photo.jpg");
+        std::fs::write(&path, b"image fixture").unwrap();
+        let (idx, _) = indexer(&h, Settings::default());
+        idx.scan_root(root, Mode::Full).unwrap();
+        let photo = h.db.file_by_path(&path.to_string_lossy()).unwrap();
+        idx.prepare_image(&photo, true).unwrap();
+        let hash = scan::content_fingerprint(&path).unwrap().unwrap();
+        assert_eq!(h.db.content_hash(photo.id).unwrap(), Some(hash));
     }
 
     #[test]

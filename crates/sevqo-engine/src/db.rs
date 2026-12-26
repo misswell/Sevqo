@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use crate::{segment, EmbedRowKind, Error, FileRecord, FileState, Kind, Result, SearchRequest};
 
@@ -15,7 +15,8 @@ pub type ClipMoment = (i64, i64, Option<String>);
 /// 文件级时间轴：按文件分组、按时间排序的 clip 列表，score 为 0（无查询上下文）。
 pub type MomentsByFile = HashMap<i64, Vec<(i64, i64, i64, f64, Option<String>)>>;
 
-pub const SCHEMA_VERSION: i64 = 2;
+// Fresh databases, upgrades and the next launch must agree on the same version.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS[MIGRATIONS.len() - 1].0;
 
 /// Sequential migrations: `(target_version, SQL)`. Each entry upgrades a database from
 /// `target_version - 1` and runs exactly once, inside its own transaction, after a
@@ -221,15 +222,30 @@ fn open_conn(path: &Path) -> Result<Connection> {
 /// step runs in its own transaction together with its version bump, so a crash mid-step
 /// simply leaves the old version to be retried on next launch.
 fn migrate(c: &mut Connection, path: &Path, from: i64) -> Result<()> {
-    let bak = path.with_extension(format!("bak-v{from}.sqlite"));
-    let _ = std::fs::remove_file(&bak);
+    let mut bak = path.with_extension(format!("bak-v{from}.sqlite"));
+    // A previous upgrade may already have left a good snapshot. Never remove it
+    // before the replacement is known to be usable, even on a full disk.
+    if bak.try_exists()? {
+        bak = path.with_extension(format!("bak-v{from}-{}.sqlite", now_ns()));
+    }
+    std::fs::File::create_new(&bak)?;
     c.execute("VACUUM INTO ?1", params![bak.to_string_lossy().to_string()])?;
     for (target, sql) in MIGRATIONS {
         if *target <= from {
             continue;
         }
         let tx = c.transaction()?;
-        tx.execute_batch(sql)?;
+        // Some builds used the complete v5 DDL but recorded v2 on new installs.
+        // Preserve existing fingerprints rather than attempting a second ADD COLUMN.
+        let already_has_hash = *target == 5
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('file') WHERE name='content_hash')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?;
+        if !already_has_hash {
+            tx.execute_batch(sql)?;
+        }
         tx.execute(
             "INSERT INTO meta(key,value) VALUES('schema_version',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![target.to_string()],
@@ -313,20 +329,26 @@ impl Db {
         let mut c = open_conn(path)?;
         // v2 的 DDL 会建引用新列的索引，因此必须先确定版本：全新库一次事务建表+记版本；
         // 旧库先迁移补列，最后再跑一遍幂等 DDL 兜底。
-        let stored: Option<String> = c
-            .query_row(
+        let has_meta: bool = c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+            [],
+            |r| r.get(0),
+        )?;
+        let stored: Option<String> = if has_meta {
+            c.query_row(
                 "SELECT value FROM meta WHERE key='schema_version'",
                 [],
                 |r| r.get(0),
             )
-            .ok();
-        let known_tables: i64 = c
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('file','chunk')",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+            .optional()?
+        } else {
+            None
+        };
+        let known_tables: i64 = c.query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('file','chunk')",
+            [],
+            |r| r.get(0),
+        )?;
         let version = match stored {
             None if known_tables == 0 => {
                 let tx = c.transaction()?;
@@ -340,7 +362,11 @@ impl Db {
             }
             // 有表但没记版本：最老的 v1 库。
             None => 1,
-            Some(v) => v.parse::<i64>().unwrap_or(0),
+            Some(v) => v
+                .parse::<i64>()
+                .ok()
+                .filter(|version| *version > 0)
+                .ok_or_else(|| Error::Config("索引数据库版本记录无效，已保留原库".into()))?,
         };
         if version > SCHEMA_VERSION {
             return Err(Error::Config(format!(
@@ -562,7 +588,8 @@ impl Db {
             }
             Some((id, _size, _mtime, _)) => {
                 g.execute(
-                    "UPDATE file SET size=?,mtime_ns=?,state='pending',error=NULL,root_id=?,kind=?,ext=?,name=?,indexed_ns=? WHERE id=?",
+                    "UPDATE file SET size=?,mtime_ns=?,state='pending',error=NULL,root_id=?,kind=?,ext=?,name=?,indexed_ns=?,
+                     width=NULL,height=NULL,duration_ms=NULL,thumb=NULL,content_hash=NULL WHERE id=?",
                     params![f.size, f.mtime_ns, f.root_id, kind_str(f.kind), f.ext, f.name, seen_ns, id],
                 )?;
                 purge_derived(&g, id)?;
@@ -901,7 +928,9 @@ impl Db {
                 }
                 None => {
                     g.execute(
-                        "INSERT INTO chunk(file_id,ord,text) VALUES(?,?,?)",
+                        // The v1 migration used 'persisted' as the column default
+                        // for pre-existing rows. A new unit never owns a vector yet.
+                        "INSERT INTO chunk(file_id,ord,text,status) VALUES(?,?,?,'pending')",
                         params![file_id, ord, text],
                     )?;
                     out.push((g.last_insert_rowid(), ord as usize));
@@ -954,7 +983,7 @@ impl Db {
                 }
                 None => {
                     g.execute(
-                        "INSERT INTO clip(file_id,ord,start_ms,end_ms) VALUES(?,?,?,?)",
+                        "INSERT INTO clip(file_id,ord,start_ms,end_ms,status) VALUES(?,?,?,?,'pending')",
                         params![file_id, ord, start_ms, end_ms],
                     )?;
                     out.push((g.last_insert_rowid(), ord as usize));
@@ -1399,7 +1428,7 @@ impl Db {
     pub fn mark_content_changed(&self, id: i64) -> Result<()> {
         let g = self.write.lock().unwrap();
         g.execute(
-            "UPDATE file SET state='pending',error=NULL WHERE id=?",
+            "UPDATE file SET state='pending',error=NULL,width=NULL,height=NULL,duration_ms=NULL,thumb=NULL,content_hash=NULL WHERE id=?",
             params![id],
         )?;
         purge_derived(&g, id)?;
@@ -1883,7 +1912,24 @@ mod tests {
       file_id INTEGER NOT NULL, alive INTEGER NOT NULL DEFAULT 1);
     "#;
 
-    /// v1 → v2 迁移：已激活向量的单元保持 persisted；只预留/未预留的回 pending；
+    fn v2_fixture(path: &std::path::Path) -> rusqlite::Connection {
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.execute_batch(V1_DDL).unwrap();
+        let v2_sql = MIGRATIONS
+            .iter()
+            .find(|entry| entry.0 == 2)
+            .map(|entry| entry.1)
+            .expect("v2 migration");
+        c.execute_batch(v2_sql).unwrap();
+        c.execute(
+            "INSERT INTO meta(key,value) VALUES('schema_version','2')",
+            [],
+        )
+        .unwrap();
+        c
+    }
+
+    /// v1 迁移：已激活向量的单元保持 persisted；只预留/未预留的回 pending；
     /// 带未完成单元的 done 文件回 stale；迁移前生成备份；数据原样保留。
     #[test]
     fn v1_database_migrates_to_v2_with_unit_state() {
@@ -1918,8 +1964,8 @@ mod tests {
             "迁移前必须生成备份"
         );
         assert_eq!(
-            db.get_meta("schema_version").as_deref(),
-            Some("5"),
+            db.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string()),
             "逐版本迁到最新"
         );
         // v3 的扫描履历表就绪
@@ -1957,6 +2003,229 @@ mod tests {
             2,
             "两个文件都要能被重新拾起"
         );
+        drop(c);
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string()),
+            "迁移后必须还能再次打开"
+        );
+        assert_eq!(reopened.file(1).unwrap().state, FileState::Stale);
+        // New units added after the upgrade must queue immediately, even on
+        // migrated tables whose column default is 'persisted'.
+        let doc = upsert(&reopened, 1, "/tmp/d/new.md", Kind::Document);
+        let video = upsert(&reopened, 1, "/tmp/d/new.mp4", Kind::Video);
+        reopened.sync_chunks(doc, &["新正文".into()]).unwrap();
+        reopened.sync_clips(video, &[(0.0, 12.0)]).unwrap();
+        assert_eq!(reopened.chunks_needing_embed(doc).unwrap().len(), 1);
+        assert_eq!(reopened.clips_needing_embed(video).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn fresh_database_version_matches_migration_head() {
+        let latest = MIGRATIONS.iter().map(|entry| entry.0).max().unwrap_or(1);
+        assert_eq!(
+            SCHEMA_VERSION, latest,
+            "SCHEMA_VERSION 必须与最新迁移版本一致"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let db = Db::open(&path).unwrap();
+        assert_eq!(
+            db.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+    }
+
+    #[test]
+    fn true_v2_without_content_hash_upgrades_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        {
+            let c = v2_fixture(&path);
+            let mut stmt = c.prepare("PRAGMA table_info(file)").unwrap();
+            let columns: Vec<String> = stmt
+                .query_map([], |r| r.get(1))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            drop(stmt);
+            assert!(
+                !columns.iter().any(|name| name.as_str() == "content_hash"),
+                "fixture 必须是真正不含 content_hash 的 v2"
+            );
+            c.execute_batch(
+                r#"
+                INSERT INTO root(id,path,label) VALUES(1,'/tmp/v2','v2');
+                INSERT INTO file(id,root_id,path,name,ext,kind,size,mtime_ns,state)
+                VALUES(10,1,'/tmp/v2/a.md','a.md','md','document',12,34,'done');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(
+            db.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+        assert_eq!(db.content_hash(10).unwrap(), None);
+        assert_eq!(db.file(10).unwrap().path, "/tmp/v2/a.md");
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+        assert_eq!(reopened.content_hash(10).unwrap(), None);
+    }
+
+    #[test]
+    fn mislabeled_v2_with_content_hash_upgrades_and_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(DDL).unwrap();
+            c.execute(
+                "INSERT INTO meta(key,value) VALUES('schema_version','2')",
+                [],
+            )
+            .unwrap();
+            c.execute_batch(
+                r#"
+                INSERT INTO root(id,path,label) VALUES(1,'/tmp/mislabeled','m');
+                INSERT INTO file(id,root_id,path,name,ext,kind,size,mtime_ns,state,content_hash)
+                VALUES(20,1,'/tmp/mislabeled/kept.md','kept.md','md','document',42,99,'done','stored-hash');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(
+            db.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+        let file = db.file(20).unwrap();
+        assert_eq!(file.path, "/tmp/mislabeled/kept.md");
+        assert_eq!(db.content_hash(20).unwrap().as_deref(), Some("stored-hash"));
+        drop(db);
+        let reopened = Db::open(&path).unwrap();
+        assert_eq!(
+            reopened.get_meta("schema_version"),
+            Some(SCHEMA_VERSION.to_string())
+        );
+        assert_eq!(
+            reopened.content_hash(20).unwrap().as_deref(),
+            Some("stored-hash")
+        );
+    }
+
+    #[test]
+    fn future_schema_version_refuses_open_without_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let file_id;
+        {
+            let db = Db::open(&path).unwrap();
+            let root = db.add_root("/tmp/future", "future").unwrap();
+            file_id = upsert(&db, root, "/tmp/future/keep.md", Kind::Document);
+            db.set_file_state(file_id, FileState::Done, None).unwrap();
+        }
+        let migration_head = MIGRATIONS.iter().map(|entry| entry.0).max().unwrap_or(1);
+        let future = SCHEMA_VERSION.max(migration_head) + 1;
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute(
+                "UPDATE meta SET value=? WHERE key='schema_version'",
+                params![future.to_string()],
+            )
+            .unwrap();
+        }
+
+        assert!(Db::open(&path).is_err(), "未来版本必须拒开");
+        assert!(!path
+            .with_extension(format!("bak-v{future}.sqlite"))
+            .exists());
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let version: String = c
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, future.to_string());
+        let state: String = c
+            .query_row("SELECT state FROM file WHERE id=?", params![file_id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(state, "done", "拒开新版本时不得改动原数据");
+    }
+
+    #[test]
+    fn failed_migration_retry_preserves_existing_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute_batch(V1_DDL).unwrap();
+            c.execute_batch(
+                r#"
+                DROP TABLE vec_map;
+                INSERT INTO meta(key,value) VALUES('schema_version','1');
+                INSERT INTO root(id,path,label) VALUES(1,'/tmp/retry','重试');
+                INSERT INTO file(id,root_id,path,name,ext,kind,size,mtime_ns,state)
+                VALUES(1,1,'/tmp/retry/a.md','a.md','md','document',7,8,'done');
+                "#,
+            )
+            .unwrap();
+        }
+
+        assert!(Db::open(&path).is_err(), "缺少 vec_map 应让 v2 迁移失败");
+        let backup = path.with_extension("bak-v1.sqlite");
+        assert!(backup.exists(), "首次迁移尝试应先留下备份");
+        {
+            let b = rusqlite::Connection::open(&backup).unwrap();
+            b.execute_batch(
+                r#"
+                CREATE TABLE backup_marker(value TEXT);
+                INSERT INTO backup_marker VALUES('keep');
+                "#,
+            )
+            .unwrap();
+        }
+        let original_backup = std::fs::read(&backup).unwrap();
+
+        assert!(Db::open(&path).is_err(), "重试仍应因同一迁移错误失败");
+        assert_eq!(
+            std::fs::read(&backup).unwrap(),
+            original_backup,
+            "失败重试不得覆盖已有备份"
+        );
+        let c = rusqlite::Connection::open(&path).unwrap();
+        let version: String = c
+            .query_row(
+                "SELECT value FROM meta WHERE key='schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "1");
+        let kept: i64 = c
+            .query_row("SELECT count(*) FROM file WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 1, "失败重试不得丢失原数据");
     }
 
     /// sync 保留未变单元的状态：文本没变的 chunk 连同它的持久化向量一起保留；

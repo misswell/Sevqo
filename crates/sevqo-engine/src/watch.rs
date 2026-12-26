@@ -109,8 +109,8 @@ impl Debouncer {
                 return vec![change];
             }
             Change::Created(p) | Change::Modified(p) => {
-                // Created then Modified for the same path is one write: keep Created,
-                // which is what decides whether the row is new.
+                // Created then Modified for the same path is one write: keep Created.
+                // Either event may refer to an already indexed path.
                 let replace = match self.pending.get(p) {
                     Some((Change::Modified(_), _)) => true,
                     Some((Change::Created(_), _)) => matches!(&change, Change::Created(_)),
@@ -361,24 +361,19 @@ pub fn apply_change_with_options(
     if needs {
         return Ok(Applied::NeedsIndex);
     }
-    // 方案 4.1 检测策略 2：Watcher 明确报告修改时，即使 size+mtime 相同也要重算
-    // 内容指纹——rsync 保留时间戳、原地覆盖都靠这里兜底。已有指纹才可比对。
-    if matches!(change, Change::Modified(_)) {
-        if let Some(rec) = db.file(id) {
-            if let Some(stored) = db.content_hash(rec.id)? {
-                match crate::scan::content_fingerprint(path) {
-                    Ok(Some(fresh)) if fresh != stored => {
-                        db.mark_content_changed(rec.id)?;
-                        db.set_content_hash(rec.id, &fresh)?;
-                        return Ok(Applied::NeedsIndex);
-                    }
-                    Ok(Some(fresh)) => {
-                        db.set_content_hash(rec.id, &fresh)?;
-                    }
-                    _ => {}
-                }
-            }
+    // Created can be a rename-to or a coalesced create+modify on an existing row.
+    // Only hash after the size/mtime fast path says the indexed row is unchanged.
+    // Without a trusted old fingerprint (or a stable new one), reindex rather than
+    // pairing the current fingerprint with potentially stale indexed content.
+    let unchanged = match db.content_hash(id)? {
+        Some(stored) => {
+            matches!(crate::scan::content_fingerprint(path), Ok(Some(fresh)) if fresh == stored)
         }
+        None => false,
+    };
+    if !unchanged {
+        db.mark_content_changed(id)?;
+        return Ok(Applied::NeedsIndex);
     }
     Ok(Applied::Unchanged)
 }
@@ -484,12 +479,134 @@ mod tests {
             "内容变了必须重索引"
         );
         assert_eq!(db.file(id).unwrap().state, crate::FileState::Pending);
-        // 内容没变的 Modified 事件不再触发重索引
+        // 模拟索引完成后记录新内容的指纹。
+        let indexed_hash = crate::scan::content_fingerprint(&path).unwrap().unwrap();
+        db.set_content_hash(id, &indexed_hash).unwrap();
         db.set_file_state(id, crate::FileState::Done, None).unwrap();
         assert_eq!(
             apply_change_with_options(&db, &Change::Modified(path.clone()), &opts).unwrap(),
             Applied::Unchanged
         );
+    }
+
+    #[test]
+    fn coalesced_create_modify_rechecks_existing_file_with_same_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Db::open(&dir.path().join("index.sqlite")).unwrap();
+        db.add_root(&dir.path().to_string_lossy(), "test").unwrap();
+        let kinds = [crate::Kind::Document];
+        let opts = crate::scan::ScanOptions {
+            kinds: &kinds,
+            max_file_bytes: 1024,
+            exclude_dirs: &[],
+            exclude_prefixes: &[],
+        };
+        let path = dir.path().join("note.txt");
+        std::fs::write(&path, b"AAAA").unwrap();
+        assert_eq!(
+            apply_change_with_options(&db, &Change::Created(path.clone()), &opts).unwrap(),
+            Applied::NeedsIndex
+        );
+        let id = db.file_by_path(&path.to_string_lossy()).unwrap().id;
+        let old_hash = crate::scan::content_fingerprint(&path).unwrap().unwrap();
+        db.set_content_hash(id, &old_hash).unwrap();
+        db.set_file_state(id, crate::FileState::Done, None).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"BBBB").unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 4);
+
+        let now = Instant::now();
+        let mut debouncer = Debouncer::new(Duration::from_millis(100));
+        debouncer.push(Change::Created(path.clone()), now);
+        debouncer.push(
+            Change::Modified(path.clone()),
+            now + Duration::from_millis(10),
+        );
+        let changes = debouncer.push_timeout(now + Duration::from_millis(200));
+        assert_eq!(changes, vec![Change::Created(path.clone())]);
+        assert_eq!(
+            apply_change_with_options(&db, &changes[0], &opts).unwrap(),
+            Applied::NeedsIndex
+        );
+        assert_eq!(db.file(id).unwrap().state, crate::FileState::Pending);
+        assert_eq!(db.content_hash(id).unwrap(), None);
+
+        let new_hash = crate::scan::content_fingerprint(&path).unwrap().unwrap();
+        db.set_content_hash(id, &new_hash).unwrap();
+        db.set_file_state(id, crate::FileState::Done, None).unwrap();
+        let rename_to = classify(Event {
+            kind: EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            paths: vec![path.clone()],
+            attrs: Default::default(),
+        });
+        assert_eq!(rename_to, vec![Change::Created(path.clone())]);
+        assert_eq!(
+            apply_change_with_options(&db, &rename_to[0], &opts).unwrap(),
+            Applied::Unchanged
+        );
+        std::fs::write(&path, b"CCCC").unwrap();
+        std::fs::File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(
+            apply_change_with_options(&db, &rename_to[0], &opts).unwrap(),
+            Applied::NeedsIndex
+        );
+    }
+
+    #[test]
+    fn existing_file_without_fingerprint_is_reindexed_for_create_and_modify() {
+        for created in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let db = crate::db::Db::open(&dir.path().join("index.sqlite")).unwrap();
+            db.add_root(&dir.path().to_string_lossy(), "test").unwrap();
+            let kinds = [crate::Kind::Document];
+            let opts = crate::scan::ScanOptions {
+                kinds: &kinds,
+                max_file_bytes: 1024,
+                exclude_dirs: &[],
+                exclude_prefixes: &[],
+            };
+            let path = dir.path().join("note.txt");
+            std::fs::write(&path, b"AAAA").unwrap();
+            assert_eq!(
+                apply_change_with_options(&db, &Change::Created(path.clone()), &opts).unwrap(),
+                Applied::NeedsIndex
+            );
+            let id = db.file_by_path(&path.to_string_lossy()).unwrap().id;
+            db.store_text(id, None, "AAAA", false).unwrap();
+            db.set_file_state(id, crate::FileState::Done, None).unwrap();
+            let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+            std::fs::write(&path, b"BBBB").unwrap();
+            std::fs::File::options()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+            let change = if created {
+                Change::Created(path)
+            } else {
+                Change::Modified(path)
+            };
+            assert_eq!(
+                apply_change_with_options(&db, &change, &opts).unwrap(),
+                Applied::NeedsIndex
+            );
+            assert_eq!(db.file(id).unwrap().state, crate::FileState::Pending);
+            assert_eq!(db.content_hash(id).unwrap(), None);
+            assert_eq!(db.stored_text(id).as_deref(), Some("AAAA"));
+        }
     }
 
     fn p(s: &str) -> PathBuf {
@@ -523,7 +640,7 @@ mod tests {
             .is_empty());
         let out = d.push_timeout(t0 + Duration::from_millis(200));
         assert_eq!(out.len(), 1, "three writes must produce one re-index");
-        // the first kind survives, so a brand-new file is not treated as a modification
+        // The first kind survives even when the path was already indexed.
         assert_eq!(out[0], Change::Created(p("/a/b.txt")));
     }
 

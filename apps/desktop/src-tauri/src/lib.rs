@@ -82,7 +82,9 @@ pub fn run() {
                         event.state,
                         tauri_plugin_global_shortcut::ShortcutState::Pressed
                     ) {
-                        toggle_spotlight(app);
+                        if let Err(e) = commands::spotlight_toggle(app.clone()) {
+                            tracing::warn!("无法切换悬浮搜索：{e}");
+                        }
                     }
                 })
                 .build(),
@@ -329,29 +331,31 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            #[cfg(not(target_os = "macos"))]
+            let _ = (window, event);
+            // Keep the main webview available to the Dock and the floating search panel.
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && window.hide().is_ok() {
+                    api.prevent_close();
+                }
+            }
+        })
         .build(tauri::generate_context!())
         .expect("Sevqo 启动失败")
         .run(move |_app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Reopen { .. }) {
+                if let Err(e) = commands::show_main(_app.clone()) {
+                    tracing::warn!("无法恢复主窗口：{e}");
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 // torch holds gigabytes; kill the child rather than orphan it.
                 state.client().shutdown();
             }
         });
-}
-
-fn toggle_spotlight(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("spotlight") {
-        if w.is_visible().unwrap_or(false) {
-            let _ = w.hide();
-        } else {
-            let _ = w.center();
-            let _ = w.show();
-            let _ = w.set_always_on_top(true);
-            let _ = w.set_focus();
-        }
-    } else {
-        commands::toggle_window(app, "main");
-    }
 }
 
 /// Logs go next to the index so a support request needs no copy-paste from a terminal.

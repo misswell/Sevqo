@@ -31,7 +31,7 @@ export function useSearch({ limit, filters = defaults, semantic = true, revision
   const text = media ? '' : query.trim();
   const request = useMemo(
     () => ({ query: text, limit, filters, semantic, media, composing }),
-    [text, limit, filters, semantic, media, composing, revision, attempt],
+    [text, limit, filters, semantic, media, composing],
   );
   const [result, setResult] = useState<Result & { request: typeof request }>();
   const [selection, select] = useState<{ request: typeof request; id: number }>();
@@ -92,7 +92,7 @@ export function useSearch({ limit, filters = defaults, semantic = true, revision
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [request, spotlight]);
+  }, [request, spotlight, revision, attempt]);
 
   function changeText(value: string) {
     setNotice(null);

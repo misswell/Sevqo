@@ -94,6 +94,7 @@ export const labels = {
     index: '索引状态',
     model: '模型',
     settings: '设置',
+    spotlight: '悬浮搜索',
     overview: '概览',
     stats: '索引统计',
   },
@@ -107,6 +108,7 @@ export const labels = {
     lastScan: '上次扫描',
     neverScanned: '未扫描',
     confirmRemove: (name: string) => `确认移除「${name}」？索引记录会一并删除。`,
+    removeTitle: '移除搜索范围',
     busy: '处理中…',
   },
   index: {

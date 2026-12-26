@@ -125,7 +125,7 @@ class Service:
                 errors[key] = f"{type(exc).__name__}: {exc}"
 
         return {
-            "ok": not vectors or not errors,
+            "ok": not errors,
             "vectors": vectors,
             "errors": errors,
             "thumbs": {k: v for k, v in thumbs.items() if isinstance(v, str)},

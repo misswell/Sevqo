@@ -67,11 +67,30 @@ export function ModalDialog({
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement>) => {
     event.preventDefault();
+    event.stopPropagation();
     if (composingRef.current || cancelBlockedRef.current) return;
     onRequestClose();
   };
 
   const handleKeyDownCapture = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
+    if (event.target instanceof Element && event.target.closest('dialog') !== event.currentTarget) return;
+    if (event.key === 'Tab' && !event.nativeEvent.isComposing) {
+      const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => element.getClientRects().length > 0);
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+      } else if (event.shiftKey && (document.activeElement === first || !event.currentTarget.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !event.currentTarget.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (event.key !== 'Escape') return;
     const composing = composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
     if (!composing) return;

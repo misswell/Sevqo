@@ -44,10 +44,21 @@ const idleProgress: Progress = {
 // 与后端 progress_snapshot 的降级集合保持一致：这三相只有在真的在跑时才成立。
 const isRunning = (p: Progress): boolean => p.phase === 'indexing' || p.phase === 'scanning' || p.phase === 'paused';
 
+const statsRevision = (s: Overview): string =>
+  [s.files, s.bytes, s.vectors, s.clips, s.chunks, s.roots, s.pending, s.done, s.failed, s.skipped].join(':');
+
 export interface Flash {
   id: number;
   text: string;
   kind: 'info' | 'ok' | 'error';
+}
+
+interface Confirmation {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  danger?: boolean;
+  action: () => Promise<void>;
 }
 
 export interface Backend {
@@ -64,9 +75,13 @@ export interface Backend {
   bootError: string | null;
   busy: boolean;
   indexing: boolean;
+  resultsRevision: number;
   updateBusy: boolean;
   flash: Flash | null;
+  confirmation: Confirmation | null;
+  resolveConfirmation: (confirmed: boolean) => void;
   dismissFlash: () => void;
+  toggleSpotlight: () => Promise<void>;
   refreshAll: () => Promise<void>;
   saveSettings: (next: Settings) => Promise<string | null>;
   addRoot: (path: string, label?: string) => Promise<boolean>;
@@ -101,13 +116,31 @@ export function useBackend(): Backend {
   const [version, setVersion] = useState<string | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [changes, setChanges] = useState<WatchChange[]>([]);
+  const [resultsRevision, setResultsRevision] = useState(0);
   const [bootError, setBootError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [flash, setFlash] = useState<Flash | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const confirmationRef = useRef<Confirmation | null>(null);
+
+  const requestConfirmation = useCallback((next: Confirmation) => {
+    if (confirmationRef.current) return;
+    confirmationRef.current = next;
+    setConfirmation(next);
+  }, []);
+
+  const resolveConfirmation = useCallback((confirmed: boolean) => {
+    const pending = confirmationRef.current;
+    if (!pending) return;
+    confirmationRef.current = null;
+    setConfirmation(null);
+    if (confirmed) void pending.action();
+  }, []);
 
   const flashSeq = useRef(0);
   const refreshSeq = useRef(0);
   const progressSeq = useRef(0);
+  const lastStats = useRef<Overview | null>(null);
   const buffered = useRef<Progress | null>(null);
   const downloadEventSeq = useRef(0);
   const busyCount = useRef(0);
@@ -129,7 +162,15 @@ export function useBackend(): Backend {
 
   const dismissFlash = useCallback(() => setFlash(null), []);
 
-  const refreshAll = useCallback(async () => {
+  const toggleSpotlight = useCallback(async () => {
+    try {
+      await api.spotlightToggle();
+    } catch (e) {
+      say(errorText(e), 'error');
+    }
+  }, [say]);
+
+  const refreshAll = useCallback(async (onStats?: (current: Overview, previous: Overview | null) => void) => {
     if (!alive.current) return;
     const seq = ++refreshSeq.current;
     const downloadSeq = downloadEventSeq.current;
@@ -143,8 +184,12 @@ export function useBackend(): Backend {
     ]);
     if (!alive.current || seq !== refreshSeq.current) return;
     const failures: string[] = [];
-    if (stats.status === 'fulfilled') setOverview(stats.value);
-    else failures.push(errorText(stats.reason));
+    if (stats.status === 'fulfilled') {
+      const previous = lastStats.current;
+      lastStats.current = stats.value;
+      setOverview(stats.value);
+      onStats?.(stats.value, previous);
+    } else failures.push(errorText(stats.reason));
     if (info.status === 'fulfilled') {
       setModel(info.value);
       // 下载早就停了、进度帧却因窗口隐藏没收到收尾那一帧：以 `downloading` 为准清掉。
@@ -166,16 +211,35 @@ export function useBackend(): Backend {
   }, []);
 
   // ------------------------------------------------------------------ events
+  const resultsTimer = useRef<number | null>(null);
+  const changedFileIds = useRef(new Set<number>());
+  const refreshOverview = useRef(false);
+  const scheduleResultsRefresh = useCallback((updateOverview = true) => {
+    refreshOverview.current ||= updateOverview;
+    if (resultsTimer.current != null) return;
+    resultsTimer.current = window.setTimeout(() => {
+      resultsTimer.current = null;
+      if (!alive.current) return;
+      for (const id of changedFileIds.current) invalidateFileCache(id);
+      changedFileIds.current.clear();
+      setResultsRevision((revision) => revision + 1);
+      if (refreshOverview.current) void refreshAll();
+      refreshOverview.current = false;
+    }, 350);
+  }, [refreshAll]);
+
   const flushTimer = useRef<number | null>(null);
   const onProgressEvent = useCallback((p: Progress) => {
     progressSeq.current += 1;
+    // Inspect raw frames before UI throttling: a whole run can finish within 180 ms.
+    if (p.phase === 'idle') scheduleResultsRefresh();
     buffered.current = p;
     if (flushTimer.current != null) return;
     flushTimer.current = window.setTimeout(() => {
       flushTimer.current = null;
       if (buffered.current && alive.current) setProgress(buffered.current);
     }, 180);
-  }, []);
+  }, [scheduleResultsRefresh]);
 
   useEffect(() => {
     const unsubs: Array<Promise<() => void>> = [
@@ -194,7 +258,10 @@ export function useBackend(): Backend {
       onWatchChange((c) => {
         if (!alive.current) return;
         // 磁盘上的缩略图已被新内容覆盖：丢掉缓存，否则重查一次拿到的还是改之前的那张。
-        if (c.fileId != null) invalidateFileCache(c.fileId);
+        if (c.applied === 'index' || c.applied === 'removed' || c.applied === 'rescan') {
+          if (c.fileId != null) changedFileIds.current.add(c.fileId);
+          scheduleResultsRefresh();
+        }
         setChanges((prev) => [c, ...prev].slice(0, 8));
       }),
       onUpdateState((e) => {
@@ -206,7 +273,7 @@ export function useBackend(): Backend {
       void off.then((f) => f());
       for (const p of unsubs) void p.then((f) => f());
     };
-  }, [onProgressEvent, refreshAll, say]);
+  }, [onProgressEvent, refreshAll, say, scheduleResultsRefresh]);
 
   useEffect(() => {
     void refreshAll();
@@ -216,12 +283,18 @@ export function useBackend(): Backend {
         flushTimer.current = null;
       }
       buffered.current = null;
+      if (resultsTimer.current != null) window.clearTimeout(resultsTimer.current);
+      resultsTimer.current = null;
+      changedFileIds.current.clear();
+      refreshOverview.current = false;
     };
   }, [refreshAll]);
 
   // 藏起来的这段时间里事件可能整条没收到、轮询也被限速：回到屏幕上就重新问一遍真实状态。
-  useOnVisible(refreshAll);
-
+  useOnVisible(() => {
+    void refreshAll();
+    scheduleResultsRefresh(false);
+  });
   // 版本号和"启动后台检查已经跑完"的结果各问一次：放进轮询里会把下载进度条冲回零。
   useEffect(() => {
     void (async () => {
@@ -239,7 +312,9 @@ export function useBackend(): Backend {
   const active = isRunning(progress) || !!model?.downloading || !!download;
   useInterval(
     () => {
-      void refreshAll();
+      void refreshAll((current, previous) => {
+        if (previous && statsRevision(current) !== statsRevision(previous)) scheduleResultsRefresh(false);
+      });
     },
     active ? 4000 : 15000,
   );
@@ -300,10 +375,15 @@ export function useBackend(): Backend {
 
   const removeRoot = useCallback(
     async (root: Root) => {
-      if (!window.confirm(labels.roots.confirmRemove(root.label || root.path))) return;
-      await run(() => api.removeRoot(root.id), (n) => labels.flash.removed(n as number));
+      requestConfirmation({
+        title: labels.roots.removeTitle,
+        message: labels.roots.confirmRemove(root.label || root.path),
+        confirmLabel: labels.common.remove,
+        danger: true,
+        action: async () => { await run(() => api.removeRoot(root.id), (n) => labels.flash.removed(n as number)); },
+      });
     },
-    [run],
+    [requestConfirmation, run],
   );
 
   const toggleRoot = useCallback(
@@ -351,12 +431,16 @@ export function useBackend(): Backend {
 
   const rebuild = useCallback(
     async (clearVectors: boolean) => {
-      if (clearVectors && !window.confirm(labels.index.confirmClearVectors)) return;
-      // Thumbnails get regenerated by the rebuild: drop the cached data URLs.
-      invalidateFileCache();
-      await run(() => api.rebuildIndex(clearVectors), (n) => labels.flash.rebuilt(n as number));
+      const action = async () => {
+        invalidateFileCache();
+        await run(() => api.rebuildIndex(clearVectors), (n) => labels.flash.rebuilt(n as number));
+      };
+      if (clearVectors) {
+        requestConfirmation({ title: labels.index.rebuildVectors, message: labels.index.confirmClearVectors,
+          confirmLabel: labels.index.rebuildVectors, danger: true, action });
+      } else await action();
     },
-    [run],
+    [requestConfirmation, run],
   );
 
   const backfill = useCallback(async () => {
@@ -409,10 +493,11 @@ export function useBackend(): Backend {
   }, [say]);
 
   const installUpdate = useCallback(async () => {
-    if (!window.confirm(labels.update.restartHint)) return;
-    // 安装成功会直接重启，这个 promise 可能永远不会落地，所以不占 busy。
-    await api.installUpdate().catch((e) => say(errorText(e), 'error'));
-  }, [say]);
+    requestConfirmation({ title: labels.update.install, message: labels.update.restartHint,
+      confirmLabel: labels.update.install,
+      action: async () => { await api.installUpdate().catch((e) => say(errorText(e), 'error')); },
+    });
+  }, [requestConfirmation, say]);
 
   const cancelUpdate = useCallback(async () => {
     try {
@@ -437,9 +522,13 @@ export function useBackend(): Backend {
     bootError,
     busy,
     indexing: isRunning(progress),
+    resultsRevision,
     updateBusy,
     flash,
+    confirmation,
+    resolveConfirmation,
     dismissFlash,
+    toggleSpotlight,
     refreshAll,
     saveSettings,
     addRoot,

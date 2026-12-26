@@ -9,6 +9,8 @@ import { MomentPlayer } from './MomentPlayer';
 import { SearchArea } from './SearchArea';
 import { SettingsSheet } from './SettingsSheet';
 import { Sidebar } from './Sidebar';
+import { ModalDialog } from './ModalDialog';
+import { Btn } from './ui';
 
 export function Main(): ReactElement {
   const backend = useBackend();
@@ -35,7 +37,7 @@ export function Main(): ReactElement {
   // Dialogs own their keyboard events while open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (settingsOpen || playing || e.isComposing || e.keyCode === 229) return;
+      if (settingsOpen || playing || backend.confirmation || e.isComposing || e.keyCode === 229) return;
       if (hasMeta(e) && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         inputRef.current?.focus();
@@ -45,7 +47,7 @@ export function Main(): ReactElement {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [playing, settingsOpen]);
+  }, [playing, settingsOpen, backend.confirmation]);
 
   return (
     <div className={sidebarOpen ? "shell" : "shell sidebar-hidden"}>
@@ -57,8 +59,8 @@ export function Main(): ReactElement {
           semanticReady={!!backend.overview?.semanticReady}
           sidebarOpen={sidebarOpen}
           toggleSidebar={() => setSidebarOpen(v => !v)}
-          blocked={settingsOpen || !!playing}
-          indexRevision={String(backend.indexing)}
+          blocked={settingsOpen || !!playing || !!backend.confirmation}
+          indexRevision={String(backend.resultsRevision)}
           onAddFolder={() => {
             setSidebarOpen(true);
             requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.root-add input')?.focus());
@@ -97,6 +99,23 @@ export function Main(): ReactElement {
           moment={playing.moment}
           onClose={() => setPlaying(null)}
         />
+      ) : null}
+      {backend.confirmation ? (
+        <ModalDialog backdropClassName="confirm-backdrop" label={backend.confirmation.title}
+          onRequestClose={() => backend.resolveConfirmation(false)}>
+          <section className="confirm-card">
+            <h2>{backend.confirmation.title}</h2>
+            <p>{backend.confirmation.message}</p>
+            <footer className="confirm-actions">
+              <button type="button" className="btn btn-ghost" autoFocus onClick={() => backend.resolveConfirmation(false)}>
+                {labels.common.cancel}
+              </button>
+              <Btn tone={backend.confirmation.danger ? 'danger' : 'primary'} onClick={() => backend.resolveConfirmation(true)}>
+                {backend.confirmation.confirmLabel}
+              </Btn>
+            </footer>
+          </section>
+        </ModalDialog>
       ) : null}
     </div>
   );
