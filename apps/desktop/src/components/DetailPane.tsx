@@ -5,7 +5,8 @@ import type { FileRecord, Hit, Moment, Root } from '../types';
 import { labels } from '../i18n';
 import { formatBytes, formatDurationMs, formatNsAbsolute, formatScore, relativeFromNs } from '../format';
 import { useClipThumb, useInView, useMoments, useThumb } from '../hooks';
-import { KindIcon } from './Icons';
+import { isMac } from '../scope';
+import { KindIcon, SearchIcon } from './Icons';
 import { Badge, Btn, EmptyState, Note, Stat } from './ui';
 
 function MomentRow({
@@ -45,7 +46,7 @@ export function DetailPane({
   const [record, setRecord] = useState<FileRecord | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileId = hit?.fileId ?? null;
-  const timeline = useMoments(fileId);
+  const timeline = useMoments(hit?.kind === 'video' ? fileId : null);
   const [docMeta, setDocMeta] = useState<{ chars: number; truncated: boolean } | null>(null);
   // 本次查询命中的片段来自 Hit.moments（带真实相似度，服务端已按相关度排序）；
   // 完整时间轴另取一次，按时间排序、不带分数（P2-02）。
@@ -54,7 +55,7 @@ export function DetailPane({
     [hit],
   );
   const [previewRef, previewSeen] = useInView<HTMLDivElement>();
-  const thumb = useThumb(fileId, previewSeen);
+  const thumb = useThumb(fileId, previewSeen && (hit?.kind === 'image' || hit?.kind === 'video'));
 
   useEffect(() => {
     let alive = true;
@@ -62,9 +63,13 @@ export function DetailPane({
     setRecord(null);
     setDocMeta(null);
     if (fileId == null) return;
-    void api.docMeta(fileId).then((r) => {
-      if (alive) setDocMeta(r);
-    });
+    if (hit?.kind === 'document' || hit?.kind === 'code') {
+      void api.docMeta(fileId).then(r => {
+        if (alive) setDocMeta(r);
+      }).catch(e => {
+        if (alive) setError(errorText(e));
+      });
+    }
     void api
       .fileInfo(fileId)
       .then((r) => {
@@ -76,12 +81,20 @@ export function DetailPane({
     return () => {
       alive = false;
     };
-  }, [fileId]);
+  }, [fileId, hit?.kind]);
 
   if (!hit) {
     return (
-      <aside className="pane">
-        <EmptyState title={labels.detail.title} hint={labels.detail.empty} />
+      <aside className="pane pane-idle">
+        <div className="pane-guide">
+          <SearchIcon size={26} />
+          <EmptyState title={labels.detail.empty} hint={labels.search.keyboard} />
+          <dl>
+            <div><dt>{labels.search.button}</dt><dd><kbd>{isMac() ? '⌘ K' : 'Ctrl K'}</kbd></dd></div>
+            <div><dt>{labels.detail.openFile}</dt><dd><kbd>↵</kbd></dd></div>
+            <div><dt>{labels.common.reveal}</dt><dd><kbd>{isMac() ? '⌘ ↵' : 'Ctrl ↵'}</kbd></dd></div>
+          </dl>
+        </div>
       </aside>
     );
   }
@@ -136,8 +149,8 @@ export function DetailPane({
               {labels.fileStates[record.state]}
             </Badge>
           ) : null}
-          {hit.keywordRank != null ? <Badge>{`#${hit.keywordRank + 1}`}</Badge> : null}
-          {hit.semanticRank != null ? <Badge>{`语义 #${hit.semanticRank + 1}`}</Badge> : null}
+          {hit.keywordRank != null ? <Badge>{`#${hit.keywordRank}`}</Badge> : null}
+          {hit.semanticRank != null ? <Badge>{`语义 #${hit.semanticRank}`}</Badge> : null}
         </div>
 
         {hit.snippet ? <p className="pane-snippet">{hit.snippet}</p> : null}
@@ -183,7 +196,7 @@ export function DetailPane({
             <Stat label={labels.detail.kind} value={labels.kinds[hit.kind]} />
             <Stat label={labels.detail.size} value={formatBytes(hit.size)} />
             <Stat label={labels.detail.mtime} value={`${relativeFromNs(hit.mtimeNs)}`} />
-            <Stat label={labels.detail.score} value={formatScore(hit.score)} />
+            {hit.score !== 0 && <Stat label={labels.detail.score} value={formatScore(hit.score)} />}
             {record?.durationMs != null ? (
               <Stat label={labels.detail.duration} value={formatDurationMs(record.durationMs)} />
             ) : null}

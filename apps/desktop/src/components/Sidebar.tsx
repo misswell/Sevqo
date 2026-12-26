@@ -18,7 +18,7 @@ export interface SidebarProps {
 export function Sidebar({ backend, onOpenSettings }: SidebarProps): ReactElement {
   const { overview, progress, model, roots, changes, busy, bootError } = backend;
   return (
-    <aside className="sidebar">
+    <aside className="sidebar" id="sidebar">
       <header className="brand">
         <span className="brand-name">{labels.app.name}</span>
         <span className="brand-sub">{labels.app.tagline}</span>
@@ -84,7 +84,7 @@ export function Sidebar({ backend, onOpenSettings }: SidebarProps): ReactElement
       </div>
 
       <footer className="side-foot">
-        <Btn tone="ghost" full onClick={onOpenSettings}>
+        <Btn tone="ghost" full onClick={onOpenSettings} disabled={!backend.settings}>
           <GearIcon size={13} />
           <span>{labels.sidebar.settings}</span>
         </Btn>

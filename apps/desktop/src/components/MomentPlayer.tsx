@@ -6,6 +6,7 @@ import { formatDurationMs, formatScore } from '../format';
 import { labels } from '../i18n';
 import { CloseIcon } from './Icons';
 import { Btn, Note } from './ui';
+import { ModalDialog } from './ModalDialog';
 
 /**
  * Plays the matched second inside the app: launching an external player would start the
@@ -26,8 +27,8 @@ export function MomentPlayer({ hit, moment, onClose }: { hit: Hit; moment: Momen
   }, []);
 
   return (
-    <div className="player-backdrop" onClick={onClose}>
-      <section className="player" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={hit.name}>
+    <ModalDialog backdropClassName="player-backdrop" label={hit.name} onRequestClose={onClose}>
+      <section className="player">
         <header className="player-head">
           <span className="player-title" title={hit.path}>
             {hit.name}
@@ -35,7 +36,12 @@ export function MomentPlayer({ hit, moment, onClose }: { hit: Hit; moment: Momen
           <span className="player-meta mono">
             {formatDurationMs(moment.startMs)}–{formatDurationMs(moment.endMs)} · {formatScore(moment.score)}
           </span>
-          <button type="button" className="player-close" onClick={onClose} aria-label={labels.common.close}>
+          <button
+            type="button"
+            className="player-close"
+            onClick={onClose}
+            aria-label={labels.common.close}
+          >
             <CloseIcon size={13} />
           </button>
         </header>
@@ -72,6 +78,6 @@ export function MomentPlayer({ hit, moment, onClose }: { hit: Hit; moment: Momen
           </Btn>
         </footer>
       </section>
-    </div>
+    </ModalDialog>
   );
 }

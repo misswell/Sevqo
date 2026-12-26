@@ -24,7 +24,7 @@
 ```
 crates/sevqo-engine        Rust 引擎：扫描 / 抽取 / FTS5 / 向量文件 / 混合检索 / 索引调度 / 模型下载 / 目录监听
 apps/desktop/src-tauri     Tauri 2 桌面壳：IPC 命令、窗口与全局快捷键、后台任务编排
-apps/desktop/src           React 19 + TypeScript 前端：悬浮搜索框 + 主窗口
+apps/desktop/src           React 18 + TypeScript 前端：悬浮搜索框 + 主窗口
 inference/sevqo_embed      Python 推理 sidecar：EmbeddingGemma 2 编码、媒体解码、PDF 文本
 models/google/embeddinggemma-2   本地权重（首次启动时下载，sha256 校验）
 tools                      质量评测与冒烟数据集生成
@@ -89,15 +89,27 @@ cd apps/desktop && npm run tauri build -- --bundles app   # 产出 Sevqo.app
 
 `Sevqo.app` 里内嵌了 sidecar 的 7 个 Python 模块（`crates/sevqo-engine/src/sidecar_assets.rs`），首次启动写到缓存目录的 `sidecar/` 并挂到 `PYTHONPATH`，所以装到「应用程序」后不依赖仓库布局；开发时仓库里的 `inference/` 优先，改模块不用重新编译。torch 这类体积巨大的依赖不能内嵌，打包版仍然需要一个装好依赖的 Python：在「设置 → Python 路径」里指到上面那个 `.venv/bin/python`，或让 `SEVQO_PYTHON` 指向它。
 
+## 常用操作
+
+- 用 ⌘K（Windows / Linux 用 Ctrl+K）聚焦主搜索框。用 ↑ ↓ 选择文件，回车打开，⌘⏎ 或 Ctrl+Enter 显示所在位置。未选中时回车打开首条结果。
+- 直接拖入图片或视频，或点「图片或视频」粘贴路径。按 Esc 退出媒体搜索，回到原来的文字查询。
+- 类型可以多选。「筛选」中可设置目录、大小、修改时间和结果数。停用当前筛选目录后，范围自动回到全部启用的目录。
+- 窗口宽度不超过 1000 像素时，侧栏默认收起。点击搜索框左侧按钮可展开，管理搜索范围、索引和模型。重建索引、补建向量等操作在「索引维护与统计」中。
+
 ## 验证
 
+桌面交互测试使用本机 Chrome、临时 Vite 服务和模拟 IPC 数据。先在 `apps/desktop` 安装依赖，再执行 `npm run test:ui`。可用 `CHROME_PATH` 指定 Chromium 可执行文件，用 `SHOTS=/tmp/sevqo` 保存主窗口、窄窗口与悬浮框截图。此测试不访问个人文件索引，实际模型推理、媒体解码和系统快捷键仍需单独验收。
+
 ```bash
+python3 -m unittest discover -s tools -p 'test_fetch_model.py'   # 下载清单、校验、失败保护和续传
 cargo test -p sevqo-engine                     # 单元与管线测试
 cargo test -p sevqo-desktop --release          # 桌面壳：媒体协议的范围解析
 .venv/bin/python tools/make_fixtures.py 12     # 生成可肉眼核对的冒烟语料
 cargo run -p sevqo-engine --example smoke -- .research/fixtures   # 端到端：索引 + 关键词/语义/以图搜图/片段搜视频 + 视频切片
 .venv/bin/python tools/eval_retrieval.py --images 1000 --queries 2000   # 检索质量与吞吐
 ```
+
+`smoke` 默认使用独立临时索引。第二个参数可指定语料目录之外的空数据目录。测中文搜图时，把命名为 `<id>.jpg` 的图片与冒烟语料一起索引，另设 `SEVQO_SMOKE_CAPTIONS` 指向语料目录外的 JSON 文件，格式为 `{"captions":{"123":["一只狗在草地上奔跑"]}}`。它会在重开索引后用真实模型逐批编码标注，并在仅限图片的搜索结果中统计 R@1、R@5 和 R@10。
 
 `eval_retrieval.py` 在 Flickr30k 的中文人工标注子集上测 t2i / i2i 的 R@1/5/10、768/512/256 三种维度、前缀消融，以及单图编码耗时与内存峰值。
 
@@ -162,9 +174,9 @@ CI 的矩阵出 `aarch64` 与 `x86_64` 两个包，但 **Intel 包至今没被�
 
 ## 实跑验收清单
 
-自动化部分已经绿：`cargo test -p sevqo-engine`（82 项）与端到端 `smoke`（15 项，`SMOKE OK`，含「自然语言只搜图片也确实走语义通道」「关闭后 sidecar 进程确实被回收」）。下面这些只有肉眼能确认，用 `npm run tauri dev` 或打包好的 `Sevqo.app` 逐条勾。
+自动化回归见上面的验证命令和 [REVIEW.md](REVIEW.md)。以下项目需要在桌面应用或发行包中单独验收。
 
-- [ ] **首启下载**：删掉权重目录后启动，自动开始下载并显示 14 个文件 / 1.49 GB 的进度；Spotlight 输入框下方、搜索结果的「仅按文件名与正文匹配」提示下方、设置 → 模型 顶部这三处都能就地看到「一键下载」并点它开始；能取消、能续传；**没配 Python 时也允许下载**；完成后悬浮框搜索不再提示「模型未就绪」。
+- [ ] **首启下载**：使用独立的空模型目录启动，自动开始下载并显示 14 个文件 / 1.49 GB 的进度；Spotlight 输入框下方、搜索结果的「仅按文件名与正文匹配」提示下方、设置 → 模型 顶部这三处都能就地看到「一键下载」并点它开始；能取消、能续传；**没配 Python 时也允许下载**；完成后悬浮框搜索不再提示「模型未就绪」。
 - [ ] **装到应用程序后仍可用**：从 [Releases](https://github.com/misswell/Sevqo/releases/latest) 下最新那个 `Sevqo_v<版本>_macos_aarch64.dmg`，拖进「应用程序」并从那里启动（不是在仓库里跑），在设置里把 Python 路径指向装好依赖的解释器，语义搜索即可用；启动后缓存目录出现 `sidecar/sevqo_embed/`，日志里没有 `ModuleNotFoundError`。
 - [ ] **断网也能双击打开**：把上面那个 dmg 拖进「应用程序」后**先断网**再双击。这一条查的是公证票据有没有进镜像——票据只装订在 dmg 上、镜像里那份 `.app` 没带时，第一次打开要联网查 cdhash，离线或验证服务不通就会被 Gatekeeper 拦下（具体文案随系统版本不同，没实测过哪一种，所以这条只能你断网点一次）。v0.1.3 及之前正是这个状态（`xcrun stapler validate <挂载点>/Sevqo.app` 报 `does not have a ticket stapled to it`），v0.1.4 起 CI 会先公证并装订 `.app` 再造镜像，并在挂载后复核。**注意这条和"功能对不对"是两件事**：公证只保证装得上，界面与检索的验收在下面 PO 各条里。只跑 `tauri build` + `make_dmg.sh` 的本机产物是 adhoc 签名、没公证，发给别人要 `bash tools/release_macos.sh`。
 - [ ] **应用内更新**：启动约 20 秒后侧栏「关于与更新」自己显示检查状态；当前版本与 `tauri.conf.json` / Release 标签一致；手动「检查更新」在已最新时不动作，有新版本时显示版本号、发布时间和更新说明；「下载并安装」有进度条且下载途中可取消，装完自动重启，重启后版本号变化、索引与设置不受影响；把 `latest.json` 的签名改一个字符后再检查，应报签名校验失败而不是安装。

@@ -123,7 +123,7 @@ impl Searcher {
             std::collections::HashMap::new();
         let mut best: std::collections::HashMap<i64, f32> = std::collections::HashMap::new();
         for (row, score) in scored {
-            if score <= 0.0 {
+            if !score.is_finite() || score <= 0.0 {
                 continue;
             }
             match best.entry(row.file_id) {
@@ -309,8 +309,9 @@ impl Searcher {
 
     fn snippet_for(&self, file_id: i64, query: &str) -> Option<String> {
         let text = self.db.stored_text(file_id)?;
-        let needle = query.split_whitespace().next().unwrap_or(query);
-        segment::snippet(&text, needle, 48)
+        query
+            .split_whitespace()
+            .find_map(|needle| segment::snippet(&text, needle, 48))
     }
 }
 
@@ -819,5 +820,59 @@ mod tests {
         assert_eq!(all, 4, "1 image + 1 chunk + 2 clips");
         let rows: Vec<VecRow> = db.vec_candidates(&[Kind::Video]).unwrap();
         assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn browse_includes_keyword_only_files_but_semantic_does_not() {
+        let (_d, db, vp) = setup(4);
+        let code = db.file_by_path("/tmp/photos/parser.rs").unwrap();
+        db.set_file_state(code.id, crate::FileState::KeywordOnly, None)
+            .unwrap();
+        let s = Searcher::new(Arc::new(db), &vp).unwrap();
+        let mut browse = req("");
+        browse.filters.kinds = vec![Kind::Code];
+        let hits = s.run(&browse, None).unwrap().hits;
+        assert_eq!(hits.len(), 1, "keyword_only 文件仍应出现在空查询浏览里");
+        assert_eq!(hits[0].file_id, code.id);
+        assert_eq!(s.keyword(&req("parser"), "parser", 10).unwrap().len(), 1);
+        assert!(
+            s.semantic(&req("x"), &[0.0, 1.0, 0.0, 0.0], 10)
+                .unwrap()
+                .is_empty(),
+            "语义候选仍要求完整 done"
+        );
+    }
+
+    #[test]
+    fn loose_keyword_fallback_snippets_a_later_query_term() {
+        let (_d, db, vp) = setup(4);
+        let s = Searcher::new(Arc::new(db), &vp).unwrap();
+        let resp = s.run(&req("不存在 parser"), None).unwrap();
+        assert_eq!(resp.hits.len(), 1, "{:?}", resp.hits);
+        assert_eq!(resp.hits[0].name, "parser.rs");
+        assert!(
+            resp.hits[0]
+                .snippet
+                .as_deref()
+                .unwrap_or("")
+                .contains("parser"),
+            "OR 回退命中的非首个词也要产出片段: {:?}",
+            resp.hits[0].snippet
+        );
+    }
+
+    #[test]
+    fn non_finite_scores_are_not_ranked() {
+        let (_d, db, vp) = setup(4);
+        let image = db.vec_candidates(&[Kind::Image]).unwrap();
+        assert_eq!(image.len(), 1);
+        let mut st = Store::open(&vp, 4).unwrap();
+        st.put(image[0].row as usize, &[f32::NAN, 0.0, 0.0, 0.0])
+            .unwrap();
+        st.flush().unwrap();
+        drop(st);
+        let s = Searcher::new(Arc::new(db), &vp).unwrap();
+        let hits = s.semantic(&req("x"), &[1.0, 0.0, 0.0, 0.0], 10).unwrap();
+        assert!(hits.is_empty(), "NaN 向量不得排到结果前面: {hits:?}");
     }
 }

@@ -69,7 +69,7 @@ export interface Backend {
   dismissFlash: () => void;
   refreshAll: () => Promise<void>;
   saveSettings: (next: Settings) => Promise<string | null>;
-  addRoot: (path: string, label?: string) => Promise<void>;
+  addRoot: (path: string, label?: string) => Promise<boolean>;
   removeRoot: (root: Root) => Promise<void>;
   toggleRoot: (root: Root, enabled: boolean) => Promise<void>;
   rescan: (rootId?: number | null) => Promise<void>;
@@ -106,6 +106,13 @@ export function useBackend(): Backend {
   const [flash, setFlash] = useState<Flash | null>(null);
 
   const flashSeq = useRef(0);
+  const refreshSeq = useRef(0);
+  const progressSeq = useRef(0);
+  const buffered = useRef<Progress | null>(null);
+  const downloadEventSeq = useRef(0);
+  const busyCount = useRef(0);
+  const updateBusyCount = useRef(0);
+  const updateCheckSeq = useRef(0);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -115,6 +122,7 @@ export function useBackend(): Backend {
   }, []);
 
   const say = useCallback((text: string, kind: Flash['kind'] = 'info') => {
+    if (!alive.current) return;
     flashSeq.current += 1;
     setFlash({ id: flashSeq.current, text, kind });
   }, []);
@@ -122,6 +130,10 @@ export function useBackend(): Backend {
   const dismissFlash = useCallback(() => setFlash(null), []);
 
   const refreshAll = useCallback(async () => {
+    if (!alive.current) return;
+    const seq = ++refreshSeq.current;
+    const downloadSeq = downloadEventSeq.current;
+    const progressVersion = progressSeq.current;
     const [stats, info, rs, st, pr] = await Promise.allSettled([
       api.stats(),
       api.modelStatus(),
@@ -129,31 +141,34 @@ export function useBackend(): Backend {
       api.getSettings(),
       api.indexProgress(),
     ]);
-    if (!alive.current) return;
+    if (!alive.current || seq !== refreshSeq.current) return;
     const failures: string[] = [];
     if (stats.status === 'fulfilled') setOverview(stats.value);
     else failures.push(errorText(stats.reason));
     if (info.status === 'fulfilled') {
       setModel(info.value);
       // 下载早就停了、进度帧却因窗口隐藏没收到收尾那一帧：以 `downloading` 为准清掉。
-      if (!info.value.downloading) setDownload(null);
+      if (!info.value.downloading && downloadSeq === downloadEventSeq.current) setDownload(null);
     } else failures.push(errorText(info.reason));
     if (rs.status === 'fulfilled') setRoots(rs.value);
     else failures.push(errorText(rs.reason));
     if (st.status === 'fulfilled') setSettings(st.value);
     else failures.push(errorText(st.reason));
-    // 只在两边对「在不在跑」判断不一致时接受后端那帧：一致时本地事件更新鲜，不该被轮询冲掉。
+    // A newer push wins. Otherwise accept a snapshot even within the same phase
+    // (including a missed pause/resume event or initial idle counters).
     if (pr.status === 'fulfilled') {
-      const snap = pr.value;
-      setProgress((prev) => (isRunning(prev) !== isRunning(snap) ? snap : prev));
+      if (progressVersion === progressSeq.current) {
+        buffered.current = null;
+        setProgress(pr.value);
+      }
     } else failures.push(errorText(pr.reason));
     setBootError(failures.length > 0 ? failures[0] : null);
   }, []);
 
   // ------------------------------------------------------------------ events
-  const buffered = useRef<Progress | null>(null);
   const flushTimer = useRef<number | null>(null);
   const onProgressEvent = useCallback((p: Progress) => {
+    progressSeq.current += 1;
     buffered.current = p;
     if (flushTimer.current != null) return;
     flushTimer.current = window.setTimeout(() => {
@@ -165,7 +180,9 @@ export function useBackend(): Backend {
   useEffect(() => {
     const unsubs: Array<Promise<() => void>> = [
       onModelProgress((p) => {
-        if (alive.current) setDownload(p);
+        if (!alive.current) return;
+        downloadEventSeq.current += 1;
+        setDownload(p);
       }),
       onModelState((s) => {
         if (!alive.current) return;
@@ -194,7 +211,11 @@ export function useBackend(): Backend {
   useEffect(() => {
     void refreshAll();
     return () => {
-      if (flushTimer.current != null) window.clearTimeout(flushTimer.current);
+      if (flushTimer.current != null) {
+        window.clearTimeout(flushTimer.current);
+        flushTimer.current = null;
+      }
+      buffered.current = null;
     };
   }, [refreshAll]);
 
@@ -215,7 +236,7 @@ export function useBackend(): Backend {
   }, []);
 
   // 暂停也还在跑：这段时间必须继续校准，否则取消/恢复后的状态只能等下一轮。
-  const active = isRunning(progress) || !!model?.downloading;
+  const active = isRunning(progress) || !!model?.downloading || !!download;
   useInterval(
     () => {
       void refreshAll();
@@ -226,6 +247,7 @@ export function useBackend(): Backend {
   // ------------------------------------------------------------------ actions
   const run = useCallback(
     async (fn: () => Promise<unknown>, ok?: (v: unknown) => string | null): Promise<boolean> => {
+      busyCount.current += 1;
       setBusy(true);
       try {
         const v = await fn();
@@ -237,7 +259,8 @@ export function useBackend(): Backend {
         say(errorText(e), 'error');
         return false;
       } finally {
-        if (alive.current) setBusy(false);
+        busyCount.current = Math.max(0, busyCount.current - 1);
+        if (alive.current) setBusy(busyCount.current > 0);
       }
     },
     [refreshAll, say],
@@ -245,6 +268,7 @@ export function useBackend(): Backend {
 
   const saveSettings = useCallback(
     async (next: Settings): Promise<string | null> => {
+      busyCount.current += 1;
       setBusy(true);
       try {
         const s = await api.setSettings(next);
@@ -257,15 +281,16 @@ export function useBackend(): Backend {
         // 设置面板盖住 flash 提示，失败原因必须回到面板里显示。
         return errorText(e);
       } finally {
-        if (alive.current) setBusy(false);
+        busyCount.current = Math.max(0, busyCount.current - 1);
+        if (alive.current) setBusy(busyCount.current > 0);
       }
     },
     [refreshAll, say],
   );
 
   const addRoot = useCallback(
-    async (path: string, label?: string) => {
-      await run(() => api.addRoot(path, label), (r) => {
+    (path: string, label?: string): Promise<boolean> => {
+      return run(() => api.addRoot(path, label), (r) => {
         const root = r as Root;
         return labels.flash.added(root.label || root.path);
       });
@@ -300,8 +325,14 @@ export function useBackend(): Backend {
 
   const startIndex = useCallback(
     async (opts: { mode: IndexMode; maxFiles?: number | null }) => {
-      const ok = await run(() => api.indexStart(opts), () => labels.flash.indexStart);
-      if (ok) setProgress((p) => ({ ...p, phase: 'indexing', message: null }));
+      await run(
+        async () => {
+          const result = await api.indexStart(opts);
+          if (alive.current) setProgress((p) => ({ ...p, phase: 'indexing', message: null }));
+          return result;
+        },
+        () => labels.flash.indexStart,
+      );
     },
     [run],
   );
@@ -362,14 +393,18 @@ export function useBackend(): Backend {
 
   // 更新有自己的 busy：一个安装包要下几分钟，不该把整条侧栏冻住。
   const checkUpdate = useCallback(async () => {
+    const seq = ++updateCheckSeq.current;
+    updateBusyCount.current += 1;
     setUpdateBusy(true);
     try {
       const info = await api.checkForUpdate();
+      if (!alive.current || seq !== updateCheckSeq.current) return;
       say(info ? labels.flash.updateAvailable(info.version) : labels.flash.updateUpToDate, 'ok');
     } catch (e) {
-      say(errorText(e), 'error');
+      if (alive.current && seq === updateCheckSeq.current) say(errorText(e), 'error');
     } finally {
-      if (alive.current) setUpdateBusy(false);
+      updateBusyCount.current = Math.max(0, updateBusyCount.current - 1);
+      if (alive.current) setUpdateBusy(updateBusyCount.current > 0);
     }
   }, [say]);
 

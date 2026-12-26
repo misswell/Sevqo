@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 
 import { getCurrentWindow } from '@tauri-apps/api/window';
 
@@ -23,39 +23,6 @@ export function useInterval(action: () => void, ms: number | null): void {
     const id = window.setInterval(() => ref(), ms);
     return () => window.clearInterval(id);
   }, [ms, ref]);
-}
-
-export interface Debounced<A> {
-  (arg: A): void;
-  /** Drop the pending call. Clearing the box must not let an older keystroke land after it. */
-  cancel: () => void;
-}
-
-/** Fires `action` `wait` ms after the last call; `reset` restarts the timer. */
-export function useDebounced<A>(action: (arg: A) => void, wait: number): Debounced<A> {
-  const ref = useEventCallback(action);
-  const timer = useRef<number | null>(null);
-  const cancel = useCallback(() => {
-    if (timer.current != null) window.clearTimeout(timer.current);
-    timer.current = null;
-  }, []);
-  useEffect(
-    () => () => {
-      if (timer.current != null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
-  const run = useCallback(
-    (arg: A) => {
-      if (timer.current != null) window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => {
-        timer.current = null;
-        ref(arg);
-      }, wait);
-    },
-    [ref, wait],
-  );
-  return useMemo(() => Object.assign(run, { cancel }), [run, cancel]);
 }
 
 // ---------------------------------------------------------------- thumbnails
@@ -91,9 +58,10 @@ class Lru<V> {
       this.total -= prev.bytes;
       this.map.delete(key);
     }
+    if (bytes > this.maxBytes) return;
     this.map.set(key, { v, bytes, at: Date.now() });
     this.total += bytes;
-    while ((this.total > this.maxBytes || this.map.size > this.maxEntries) && this.map.size > 1) {
+    while ((this.total > this.maxBytes || this.map.size > this.maxEntries) && this.map.size > 0) {
       const oldest = this.map.keys().next().value as string;
       const e = this.map.get(oldest);
       if (e) this.total -= e.bytes;
@@ -122,6 +90,9 @@ const NEGATIVE_TTL_MS = 30_000;
 /** ~48 MiB of data URLs, or 400 entries, whichever comes first. */
 const thumbCache = new Lru<string | null>(48 * 1024 * 1024, 400);
 const inflight = new Map<string, Promise<string | null>>();
+const momentInflight = new Map<string, Promise<Moment[]>>();
+const requestTokens = new Map<string, number>();
+let requestSeq = 0;
 
 /**
  * Bumped whenever the caches are invalidated. Mounted rows subscribe to it, otherwise a
@@ -158,36 +129,41 @@ function cached(key: string): string | null | undefined {
   return e.v;
 }
 
-function loadFileThumb(fileId: number): Promise<string | null> {
-  const key = `f:${fileId}`;
+function nextRequestToken(key: string): number {
+  const token = ++requestSeq;
+  requestTokens.set(key, token);
+  return token;
+}
+
+function releaseRequest(key: string, token: number): boolean {
+  if (requestTokens.get(key) !== token) return false;
+  requestTokens.delete(key);
+  return true;
+}
+
+function loadThumb(key: string, request: () => Promise<string | null>): Promise<string | null> {
   const running = inflight.get(key);
   if (running) return running;
-  const p = api
-    .thumb(fileId)
+  const token = nextRequestToken(key);
+  const p = request()
     .catch(() => null)
     .then((v) => {
-      thumbCache.set(key, v, v ? v.length * 2 : 0);
-      inflight.delete(key);
+      if (releaseRequest(key, token)) {
+        inflight.delete(key);
+        thumbCache.set(key, v, v ? v.length * 2 : 0);
+      }
       return v;
     });
   inflight.set(key, p);
   return p;
 }
 
+function loadFileThumb(fileId: number): Promise<string | null> {
+  return loadThumb(`f:${fileId}`, () => api.thumb(fileId));
+}
+
 function loadClipThumb(fileId: number, clipId: number): Promise<string | null> {
-  const key = `c:${fileId}:${clipId}`;
-  const running = inflight.get(key);
-  if (running) return running;
-  const p = api
-    .clipThumb(fileId, clipId)
-    .catch(() => null)
-    .then((v) => {
-      thumbCache.set(key, v, v ? v.length * 2 : 0);
-      inflight.delete(key);
-      return v;
-    });
-  inflight.set(key, p);
-  return p;
+  return loadThumb(`c:${fileId}:${clipId}`, () => api.clipThumb(fileId, clipId));
 }
 
 /** Files are re-rendered on disk after a rebuild or a watcher-driven re-index; drop what we cached for them. */
@@ -195,13 +171,26 @@ export function invalidateFileCache(fileId?: number): void {
   if (fileId == null) {
     thumbCache.clear();
     momentCache.clear();
+    inflight.clear();
+    momentInflight.clear();
+    requestTokens.clear();
     bumpCacheVersion();
     return;
   }
-  for (const key of thumbCache.keys()) {
-    if (key === `f:${fileId}` || key.startsWith(`c:${fileId}:`)) thumbCache.delete(key);
+  const fileKey = `f:${fileId}`;
+  const clipPrefix = `c:${fileId}:`;
+  const keys = new Set([...thumbCache.keys(), ...inflight.keys()]);
+  for (const key of keys) {
+    if (key === fileKey || key.startsWith(clipPrefix)) {
+      thumbCache.delete(key);
+      inflight.delete(key);
+      requestTokens.delete(key);
+    }
   }
-  momentCache.delete(momentsKey(fileId));
+  const mKey = momentsKey(fileId);
+  momentCache.delete(mKey);
+  momentInflight.delete(mKey);
+  requestTokens.delete(mKey);
   bumpCacheVersion();
 }
 
@@ -222,7 +211,7 @@ export function useThumb(fileId: number | null, enabled: boolean): string | null
     let alive = true;
     setUrl(null);
     void loadFileThumb(fileId).then((v) => {
-      if (alive) setUrl(v);
+      if (alive && version === cacheVersion) setUrl(v);
     });
     return () => {
       alive = false;
@@ -247,7 +236,7 @@ export function useClipThumb(fileId: number | null, clipId: number | null): stri
     let alive = true;
     setUrl(null);
     void loadClipThumb(fileId, clipId).then((v) => {
-      if (alive) setUrl(v);
+      if (alive && version === cacheVersion) setUrl(v);
     });
     return () => {
       alive = false;
@@ -287,6 +276,28 @@ export function useInView<T extends HTMLElement>(): [RefObject<T>, boolean] {
 const momentCache = new Lru<Moment[]>(8 * 1024 * 1024, 200);
 const momentsKey = (fileId: number): string => `m:${fileId}`;
 
+function loadMoments(fileId: number): Promise<Moment[]> {
+  const key = momentsKey(fileId);
+  const running = momentInflight.get(key);
+  if (running) return running;
+  const token = nextRequestToken(key);
+  const p = api.moments(fileId).then(
+    (m) => {
+      if (releaseRequest(key, token)) {
+        momentInflight.delete(key);
+        momentCache.set(key, m, JSON.stringify(m).length * 2);
+      }
+      return m;
+    },
+    (e) => {
+      if (releaseRequest(key, token)) momentInflight.delete(key);
+      throw e;
+    },
+  );
+  momentInflight.set(key, p);
+  return p;
+}
+
 export function useMoments(fileId: number | null): Moment[] | null {
   const [moments, setMoments] = useState<Moment[] | null>(
     fileId != null ? (momentCache.get(momentsKey(fileId))?.v ?? null) : null,
@@ -298,20 +309,18 @@ export function useMoments(fileId: number | null): Moment[] | null {
       return;
     }
     const cachedForFile = momentCache.get(momentsKey(fileId))?.v;
-    if (cachedForFile) {
+    if (cachedForFile !== undefined) {
       setMoments(cachedForFile);
       return;
     }
     let alive = true;
     setMoments(null);
-    void api
-      .moments(fileId)
+    void loadMoments(fileId)
       .then((m) => {
-        momentCache.set(momentsKey(fileId), m, JSON.stringify(m).length * 2);
-        if (alive) setMoments(m);
+        if (alive && version === cacheVersion) setMoments(m);
       })
       .catch(() => {
-        if (alive) setMoments([]);
+        if (alive && version === cacheVersion) setMoments([]);
       });
     return () => {
       alive = false;

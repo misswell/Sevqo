@@ -9,7 +9,7 @@ import { Btn, EmptyState, SectionTitle, TextInput } from './ui';
 export interface RootsCardProps {
   roots: Root[];
   busy: boolean;
-  onAdd: (path: string, label?: string) => Promise<void>;
+  onAdd: (path: string, label?: string) => Promise<boolean>;
   onRemove: (root: Root) => Promise<void>;
   onToggle: (root: Root, enabled: boolean) => Promise<void>;
   onRescanOne: (rootId: number) => Promise<void>;
@@ -21,8 +21,8 @@ export function RootsCard({ roots, busy, onAdd, onRemove, onToggle, onRescanOne 
 
   const submit = async () => {
     const trimmed = path.trim();
-    if (!trimmed) return;
-    await onAdd(trimmed, name.trim() || undefined);
+    if (!trimmed || busy) return;
+    if (!(await onAdd(trimmed, name.trim() || undefined))) return;
     setPath('');
     setName('');
   };
@@ -39,6 +39,7 @@ export function RootsCard({ roots, busy, onAdd, onRemove, onToggle, onRescanOne 
             <label className="root-check" title={root.enabled ? labels.common.enabled : labels.common.disabled}>
               <input
                 type="checkbox"
+                aria-label={root.label || root.path}
                 checked={root.enabled}
                 disabled={busy}
                 onChange={(e) => void onToggle(root, e.target.checked)}
@@ -64,7 +65,7 @@ export function RootsCard({ roots, busy, onAdd, onRemove, onToggle, onRescanOne 
               <button
                 type="button"
                 className="icon-btn"
-                title={busy ? labels.roots.busy : labels.index.rescanAll}
+                title={busy ? labels.roots.busy : labels.roots.rescan}
                 disabled={busy}
                 onClick={() => void onRescanOne(root.id)}
               >
@@ -90,6 +91,7 @@ export function RootsCard({ roots, busy, onAdd, onRemove, onToggle, onRescanOne 
           onChange={setPath}
           placeholder={labels.roots.pathPlaceholder}
           mono
+          disabled={busy}
           onEnter={() => void submit()}
           ariaLabel={labels.roots.pathPlaceholder}
         />
@@ -98,6 +100,7 @@ export function RootsCard({ roots, busy, onAdd, onRemove, onToggle, onRescanOne 
             value={name}
             onChange={setName}
             placeholder={labels.roots.labelPlaceholder}
+            disabled={busy}
             onEnter={() => void submit()}
             ariaLabel={labels.roots.labelPlaceholder}
           />

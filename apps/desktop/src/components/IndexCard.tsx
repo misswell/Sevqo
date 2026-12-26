@@ -103,33 +103,30 @@ export function IndexCard({
       </div>
 
       <div className="btn-grid">
-        <Btn small onClick={() => void onPause()} disabled={!running || busy} title={labels.index.pause}>
-          <PauseIcon size={12} />
-          <span>{labels.index.pause}</span>
-        </Btn>
-        <Btn small onClick={() => void onResume()} disabled={!paused || busy} title={labels.index.resume}>
-          <PlayIcon size={12} />
-          <span>{labels.index.resume}</span>
-        </Btn>
-        <Btn
-          small
-          tone="danger"
-          onClick={() => void onCancel()}
-          disabled={!working || busy}
-          title={labels.index.cancel}
-        >
-          <StopIcon size={12} />
-          <span>{labels.index.cancel}</span>
-        </Btn>
-        <Btn small onClick={() => void onRescan()} disabled={busy || working}>
-          {labels.index.scan}
-        </Btn>
-        <Btn small onClick={() => void onStart('text', maxFiles)} disabled={busy || working}>
-          {labels.index.textPass}
-        </Btn>
-        <Btn small tone="primary" onClick={() => void onStart('full', maxFiles)} disabled={busy || working}>
-          {labels.index.fullPass}
-        </Btn>
+        {working ? (
+          <>
+            <Btn small onClick={() => void (paused ? onResume() : onPause())} disabled={busy}>
+              {paused ? <PlayIcon size={12} /> : <PauseIcon size={12} />}
+              <span>{paused ? labels.index.resume : labels.index.pause}</span>
+            </Btn>
+            <Btn small tone="danger" onClick={() => void onCancel()} disabled={busy}>
+              <StopIcon size={12} />
+              <span>{labels.index.cancel}</span>
+            </Btn>
+          </>
+        ) : (
+          <>
+            <Btn small onClick={() => void onRescan()} disabled={busy}>
+              {labels.index.scan}
+            </Btn>
+            <Btn small onClick={() => void onStart('text', maxFiles)} disabled={busy}>
+              {labels.index.textPass}
+            </Btn>
+            <Btn small tone="primary" onClick={() => void onStart('full', maxFiles)} disabled={busy}>
+              {labels.index.fullPass}
+            </Btn>
+          </>
+        )}
       </div>
 
       <label className="inline-field">
@@ -138,47 +135,50 @@ export function IndexCard({
         <span className="muted">{labels.common.unlimited}</span>
       </label>
 
-      <div className="btn-grid btn-grid-quiet">
-        <Btn small tone="ghost" onClick={() => void onRebuild(false)} disabled={busy || working}>
-          {labels.index.rebuildText}
-        </Btn>
-        <Btn small tone="ghost" onClick={() => void onRebuild(true)} disabled={busy || working}>
-          {labels.index.rebuildVectors}
-        </Btn>
-        <Btn small tone="ghost" onClick={() => void onBackfill()} disabled={busy || working}>
-          {labels.index.backfill}
-        </Btn>
-        <Btn small tone="ghost" onClick={() => void onCompact()} disabled={busy || working}>
-          {labels.index.compact}
-        </Btn>
-        <Btn small tone="ghost" onClick={() => void onRestartWatch()} disabled={busy}>
-          {labels.index.watchRestart}
-        </Btn>
-      </div>
+      <details className="maintenance">
+        <summary>{labels.sidebar.maintenance}</summary>
+        <div className="btn-grid">
+          <Btn small tone="ghost" onClick={() => void onRebuild(false)} disabled={busy || working}>
+            {labels.index.rebuildText}
+          </Btn>
+          <Btn small tone="ghost" onClick={() => void onRebuild(true)} disabled={busy || working}>
+            {labels.index.rebuildVectors}
+          </Btn>
+          <Btn small tone="ghost" onClick={() => void onBackfill()} disabled={busy || working}>
+            {labels.index.backfill}
+          </Btn>
+          <Btn small tone="ghost" onClick={() => void onCompact()} disabled={busy || working}>
+            {labels.index.compact}
+          </Btn>
+          <Btn small tone="ghost" onClick={() => void onRestartWatch()} disabled={busy}>
+            {labels.index.watchRestart}
+          </Btn>
+        </div>
 
-      {overview ? (
-        <>
-          <div className="stat-grid">
-            <Stat label={labels.index.statsFiles} value={formatNumber(overview.files)} />
-            <Stat label={labels.index.statsSize} value={formatBytes(overview.bytes)} />
-            <Stat label={labels.index.statsVectors} value={formatNumber(overview.vectors)} />
-            <Stat label={labels.index.statsClips} value={formatNumber(overview.clips)} />
-            <Stat label={labels.index.statsChunks} value={formatNumber(overview.chunks)} />
-            <Stat label={labels.index.statsDead} value={formatNumber(overview.deadRows)} />
-          </div>
-          <div className="kind-usage">
-            <span className="muted">{labels.index.byKind}</span>
-            {kindOrder.map((k) => (
-              <span key={k} className="kind-usage-item">
-                <span className={`kind-dot kind-dot-${k}`} />
-                {labels.kinds[k]} <span className="mono">{formatNumber(overview.byKind[k] ?? 0)}</span>
-              </span>
-            ))}
-          </div>
-        </>
-      ) : (
-        <p className="muted">{labels.common.loading}</p>
-      )}
+        {overview ? (
+          <>
+            <div className="stat-grid">
+              <Stat label={labels.index.statsFiles} value={formatNumber(overview.files)} />
+              <Stat label={labels.index.statsSize} value={formatBytes(overview.bytes)} />
+              <Stat label={labels.index.statsVectors} value={formatNumber(overview.vectors)} />
+              <Stat label={labels.index.statsClips} value={formatNumber(overview.clips)} />
+              <Stat label={labels.index.statsChunks} value={formatNumber(overview.chunks)} />
+              <Stat label={labels.index.statsDead} value={formatNumber(overview.deadRows)} />
+            </div>
+            <div className="kind-usage">
+              <span className="muted">{labels.index.byKind}</span>
+              {kindOrder.map((k) => (
+                <span key={k} className="kind-usage-item">
+                  <span className={`kind-dot kind-dot-${k}`} />
+                  {labels.kinds[k]} <span className="mono">{formatNumber(overview.byKind[k] ?? 0)}</span>
+                </span>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="muted">{labels.common.loading}</p>
+        )}
+      </details>
 
       {changes.length > 0 ? (
         <div className="watch-log">

@@ -964,26 +964,27 @@ fn run_search(
     let (qv, degraded) = match injected {
         Some(v) => {
             let dim = searcher.vector_dim();
-            if dim != 0 && v.len() != dim {
-                (
-                    None,
-                    Some(format!("查询向量维度 {} 与索引维度 {dim} 不一致", v.len())),
-                )
-            } else if dim == 0 {
-                (None, Some("还没有语义索引，无法按图片检索".to_string()))
-            } else {
-                (Some(v), None)
+            // Without a usable media vector the empty query would list recent files
+            // and present them as similarity matches.
+            if dim == 0 {
+                return Err("还没有语义索引，请先运行完整索引或补建缺失向量".into());
             }
+            if v.len() != dim {
+                return Err(format!(
+                    "查询向量维度 {} 与索引维度 {dim} 不一致，需要重建索引",
+                    v.len()
+                ));
+            }
+            (Some(v), None)
         }
         None if req.query.trim().is_empty() => (None, None),
         None => resolve_query_vector(st, &searcher, &req),
     };
     let mut resp = searcher.run(&req, qv.as_deref()).map_err(es)?;
-    if let Some(note) = degraded {
-        resp.note = Some(match resp.note.take() {
-            Some(old) if !old.is_empty() && old != note => format!("{note}；{old}"),
-            _ => note,
-        });
+    // A deliberate keyword pass is normal. Only report actual degradation,
+    // once, with the specific reason returned by resolve_query_vector.
+    if qv.is_none() {
+        resp.note = degraded;
     }
     Ok(resp)
 }
@@ -1423,6 +1424,31 @@ mod review_tests {
         let searcher = sevqo_engine::search::Searcher::new_keyword_only(st.db.clone());
         let hits = searcher.keyword(&Default::default(), "日落", 10).unwrap();
         assert_eq!(hits.len(), 1, "FTS 不受向量库损坏影响");
+    }
+
+    #[test]
+    fn missing_media_index_is_not_a_recent_files_query() {
+        let (_dir, state) = crate::state::test_state();
+        let req = SearchRequest {
+            semantic: true,
+            ..Default::default()
+        };
+        let result = run_search(&state, req, Some(vec![1.0, 0.0]));
+        assert!(matches!(result, Err(reason) if reason.contains("还没有语义索引")));
+    }
+
+    #[test]
+    fn only_a_failed_semantic_pass_needs_a_fallback_notice() {
+        let (_dir, state) = crate::state::test_state();
+        for semantic in [false, true] {
+            let req = SearchRequest {
+                query: "报告".into(),
+                semantic,
+                ..Default::default()
+            };
+            let response = run_search(&state, req, None).unwrap();
+            assert_eq!(response.note.is_some(), semantic);
+        }
     }
 
     #[test]

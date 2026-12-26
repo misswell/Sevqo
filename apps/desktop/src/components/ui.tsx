@@ -50,7 +50,7 @@ export function Chip({
       className={`chip${active ? ' chip-active' : ''}`}
       onClick={onClick}
       title={title}
-      aria-pressed={active ? true : undefined}
+      aria-pressed={active}
     >
       {children}
     </button>
@@ -93,6 +93,7 @@ export function TextInput({
   mono,
   className,
   autoFocus,
+  disabled,
   spellCheck = false,
   ariaLabel,
 }: {
@@ -103,6 +104,7 @@ export function TextInput({
   mono?: boolean;
   className?: string;
   autoFocus?: boolean;
+  disabled?: boolean;
   spellCheck?: boolean;
   ariaLabel?: string;
 }): ReactElement {
@@ -113,11 +115,12 @@ export function TextInput({
       value={value}
       placeholder={placeholder}
       autoFocus={autoFocus}
+      disabled={disabled}
       spellCheck={spellCheck}
       aria-label={ariaLabel}
       onChange={(e: ChangeEvent<HTMLInputElement>) => onChange(e.target.value)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && onEnter) {
+        if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter' && onEnter) {
           e.preventDefault();
           onEnter();
         }

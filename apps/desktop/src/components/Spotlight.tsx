@@ -1,13 +1,29 @@
 // Spotlight window: one input, one compact dropdown. Keystroke feedback comes
 // from `search_keyword`; the fused `search` result replaces it ~350 ms later.
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactElement,
+} from 'react';
 
 import { api, errorText } from '../api';
-import { emptyFilters, type Hit } from '../types';
-import { formatDurationMs, fileName, firstMediaPath, parentDir, relativeFromNs, shortenPath, type MediaQuery } from '../format';
+import { type Hit } from '../types';
+import {
+  formatDurationMs,
+  fileName,
+  firstMediaPath,
+  parentDir,
+  relativeFromNs,
+  shortenPath,
+  mediaKindOf,
+} from '../format';
 import { labels } from '../i18n';
-import { useDebounced, useFileDrop, useFocusOnMount } from '../hooks';
-import { hasMeta } from '../scope';
+import { useSearch } from '../useSearch';
+import { useFileDrop, useFocusOnMount, useOnVisible } from '../hooks';
+import { hasMeta, isMac } from '../scope';
 import { setWindowSize } from '../window';
 import { CloseIcon, KindIcon, SearchIcon, WindowIcon } from './Icons';
 import { ModelPrompt } from './ModelPrompt';
@@ -20,102 +36,42 @@ const MAX_HEIGHT = 560;
 const CARD_PADDING = 14;
 
 export function Spotlight(): ReactElement {
-  const [query, setQuery] = useState('');
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [note, setNote] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [active, setActive] = useState(0);
-  /** Set when a picture or clip was dropped: the list below is similar media, not a text match. */
-  const [mediaOf, setMediaOf] = useState<MediaQuery | null>(null);
+  const {
+    query,
+    changeText,
+    hits,
+    selected,
+    selectHit,
+    media,
+    changeMedia,
+    setComposing,
+    response,
+    error,
+    loading,
+    retry,
+    setNotice,
+  } = useSearch({ limit: MAX_ROWS, spotlight: true });
+  const note = response?.note;
+  const mediaOf = media && mediaKindOf(media);
+  const active = selected ? hits.indexOf(selected) : 0;
   /** 模型提示条自己会换高度（下载中多两行进度），靠它提醒外层重算窗口高度。 */
   const [modelTick, setModelTick] = useState(0);
 
-  const seq = useRef(0);
-  const textIntent = useRef(true);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const inputRef = useFocusOnMount();
 
-  const run = useCallback(async (raw: string, hybrid: boolean) => {
-    const id = ++seq.current;
-    const q = raw.trim();
-    setLoading(true);
-    setError(null);
-    try {
-      if (!q) {
-        const list = await api.recent(MAX_ROWS);
-        if (id !== seq.current) return;
-        setHits(list);
-        setNote(null);
-        return;
-      }
-      const req = { query: q, limit: MAX_ROWS, filters: emptyFilters(), semantic: hybrid };
-      const resp = hybrid ? await api.search(req) : await api.searchKeyword(req);
-      if (id !== seq.current) return;
-      setHits(resp.hits);
-      setNote(resp.note);
-    } catch (e) {
-      if (id !== seq.current) return;
-      setError(errorText(e));
-      setHits([]);
-    } finally {
-      if (id === seq.current) setLoading(false);
-    }
-  }, []);
-
-  const runMedia = useCallback(async (media: MediaQuery) => {
-    textIntent.current = false;
-    const id = ++seq.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const resp = await api.searchMedia(media.path, MAX_ROWS);
-      if (id !== seq.current) return;
-      setMediaOf(media);
-      setQuery('');
-      setActive(0);
-      setHits(resp.hits);
-      setNote(resp.note);
-    } catch (e) {
-      if (id !== seq.current) return;
-      setError(errorText(e));
-      setHits([]);
-    } finally {
-      if (id === seq.current) setLoading(false);
-    }
-  }, []);
-
   const dropping = useFileDrop((paths) => {
-    const m = firstMediaPath(paths);
-    if (!m) {
-      setError(labels.search.mediaDropIgnored);
-      return;
-    }
-    void runMedia(m);
+    const found = firstMediaPath(paths);
+    if (!found) return setNotice(labels.search.mediaDropIgnored);
+    changeMedia(found.path);
+    inputRef.current?.focus();
   });
 
-  const debouncedHybrid = useDebounced<string>((q) => {
-    if (textIntent.current) void run(q, true);
-  }, 350);
-
-  const onChange = useCallback(
-    (value: string) => {
-      textIntent.current = true;
-      setQuery(value);
-      setActive(0);
-      setMediaOf(null);
-      // instant channel first, then the fused / hybrid set
-      void run(value, false);
-      debouncedHybrid(value);
-    },
-    [debouncedHybrid, run],
-  );
-
-  // First paint shows the recent files, so the empty box is never dead space.
-  useEffect(() => {
-    void run('', true);
-  }, [run]);
+  useOnVisible(() => {
+    inputRef.current?.focus();
+    retry();
+  });
 
   // The frameless window is 60 px tall: grow it whenever there is more to show.
   // Only the card is measured (content-driven height); the outer wrapper would
@@ -123,14 +79,14 @@ export function Spotlight(): ReactElement {
   const measure = useCallback(() => {
     const card = cardRef.current;
     if (!card) return;
-    const h = Math.min(MAX_HEIGHT, Math.max(BASE_HEIGHT, card.scrollHeight + CARD_PADDING));
+    const h = Math.min(MAX_HEIGHT, Math.max(BASE_HEIGHT, card.offsetHeight + CARD_PADDING));
     void setWindowSize(760, h);
   }, []);
 
   useEffect(() => {
     const id = window.setTimeout(measure, 40);
     return () => window.clearTimeout(id);
-  }, [measure, hits, note, error, query, loading, mediaOf, modelTick]);
+  }, [measure, hits, note, error, query, loading, media, modelTick]);
 
   // 必须稳定：ModelPrompt 的内容变化回调进依赖数组，每次渲染换函数身份就会自激重排。
   const bumpModel = useCallback(() => setModelTick((t) => t + 1), []);
@@ -143,70 +99,35 @@ export function Spotlight(): ReactElement {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [measure]);
 
-  const scrollActiveIntoView = useCallback((index: number) => {
-    const el = listRef.current?.querySelector<HTMLElement>(`[data-index="${index}"]`);
-    el?.scrollIntoView({ block: 'nearest' });
-  }, []);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [active, hits]);
 
-  const open = useCallback((hit: Hit, reveal: boolean) => {
+  const open = (hit: Hit, reveal: boolean) => {
     const fn = reveal ? api.revealInFolder : api.openFile;
-    fn(hit.path).catch((e) => setError(errorText(e)));
-  }, []);
+    fn(hit.path).catch((e) => setNotice(errorText(e)));
+  };
 
-  const onKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLInputElement>) => {
-      switch (e.key) {
-        case 'ArrowDown': {
-          e.preventDefault();
-          const next = Math.min(hits.length - 1, active + 1);
-          setActive(next);
-          scrollActiveIntoView(next);
-          break;
-        }
-        case 'ArrowUp': {
-          e.preventDefault();
-          const next = Math.max(0, active - 1);
-          setActive(next);
-          scrollActiveIntoView(next);
-          break;
-        }
-        case 'Enter': {
-          const hit = hits[active];
-          if (!hit) {
-            if (hasMeta(e)) void api.showMain();
-            return;
-          }
-          e.preventDefault();
-          open(hit, hasMeta(e));
-          break;
-        }
-        case 'Escape':
-          e.preventDefault();
-          if (query) {
-            debouncedHybrid.cancel();
-            setQuery('');
-            setActive(0);
-            void run('', true);
-          } else if (mediaOf) {
-            setMediaOf(null);
-            void run('', true);
-          } else {
-            void api.spotlightHide();
-          }
-          break;
-        case 'k':
-        case 'K':
-          if (hasMeta(e)) {
-            e.preventDefault();
-            void api.showMain();
-          }
-          break;
-        default:
-          break;
-      }
-    },
-    [active, debouncedHybrid, hits, mediaOf, open, query, run, scrollActiveIntoView],
-  );
+  function onKeyDown(e: ReactKeyboardEvent<HTMLInputElement>) {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (!hits.length) return;
+      e.preventDefault();
+      const next = active + (e.key === 'ArrowDown' ? 1 : -1);
+      selectHit(hits[Math.max(0, Math.min(hits.length - 1, next))]);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (hits[active]) open(hits[active], hasMeta(e));
+      else if (hasMeta(e)) void api.showMain();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      if (query || media) changeText('');
+      else void api.spotlightHide();
+    } else if (e.key.toLowerCase() === 'k' && hasMeta(e)) {
+      e.preventDefault();
+      void api.showMain();
+    }
+  }
 
   // Hide when the panel loses focus, but only after it genuinely had focus once
   // (the window is shown unfocused at launch; a stray blur must not close it).
@@ -226,6 +147,7 @@ export function Spotlight(): ReactElement {
     };
   }, []);
 
+  const shortcut = (s: string) => (isMac() ? s : s.replace('⌘', 'Ctrl+'));
   const showList = hits.length > 0;
 
   return (
@@ -245,7 +167,9 @@ export function Spotlight(): ReactElement {
             spellCheck={false}
             autoComplete="off"
             aria-label={labels.spotlight.placeholder}
-            onChange={(e) => onChange(e.target.value)}
+            onCompositionStart={() => setComposing(true)}
+            onCompositionEnd={() => setComposing(false)}
+            onChange={(e) => changeText(e.target.value)}
             onKeyDown={onKeyDown}
           />
           {loading ? <span className="spot-spinner" aria-hidden="true" /> : null}
@@ -264,8 +188,7 @@ export function Spotlight(): ReactElement {
               className="spot-image-clear"
               aria-label={labels.common.clear}
               onClick={() => {
-                setMediaOf(null);
-                void run(query, true);
+                changeMedia(null);
                 inputRef.current?.focus();
               }}
             >
@@ -283,12 +206,14 @@ export function Spotlight(): ReactElement {
         {showList ? (
           <ul className="spot-list" ref={listRef}>
             {hits.map((hit, i) => (
-              <li key={`${hit.fileId}-${i}`}>
+              <li key={hit.fileId}>
                 <button
                   type="button"
                   data-index={i}
                   className={`spot-row${i === active ? ' spot-row-active' : ''}`}
-                  onMouseMove={() => setActive(i)}
+                  onMouseMove={() => {
+                    if (active !== i) selectHit(hit);
+                  }}
                   onClick={() => open(hit, false)}
                   onContextMenu={(e) => {
                     e.preventDefault();
@@ -310,21 +235,21 @@ export function Spotlight(): ReactElement {
               </li>
             ))}
           </ul>
-        ) : (
+        ) : error ? null : (
           <p className="spot-empty">
             {loading
               ? labels.spotlight.searching
               : mediaOf || query.trim()
                 ? labels.spotlight.noResult
-                : labels.spotlight.emptyQuery}
+                : shortcut(labels.spotlight.emptyQuery)}
           </p>
         )}
 
         <div className="spot-foot">
           <span className="spot-hints">
             <span>{labels.spotlight.hintOpen}</span>
-            <span>{labels.spotlight.hintReveal}</span>
-            <span>{labels.spotlight.hintMain}</span>
+            <span>{shortcut(labels.spotlight.hintReveal)}</span>
+            <span>{shortcut(labels.spotlight.hintMain)}</span>
             <span>{labels.spotlight.hintEsc}</span>
           </span>
           <button type="button" className="spot-main-btn" onClick={() => void api.showMain()}>

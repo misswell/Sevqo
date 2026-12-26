@@ -9,6 +9,7 @@
    consistent interval instead of stacking two. */
 
 :root {
+  color-scheme: light dark;
   --font: -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -22,9 +23,9 @@
   --border-soft: #2f2f36;
   --text: #e9e9ec;
   --text-dim: #a0a0a8;
-  --text-faint: #75757e;
-  --accent: #4a8df5;
-  --accent-ink: #dceaff;
+  --text-faint: #a2a2ae;
+  --accent: #73abff;
+  --accent-ink: #0c2246;
   --ok: #57b26f;
   --warn: #d7a04a;
   --error: #e06a61;
@@ -75,15 +76,15 @@
 
   /* One height per control class: tags under chips under inputs under search. */
   --h-tag: 18px;
-  --h-sm: 22px;
-  --h-md: 26px;
-  --h-lg: 32px;
-  --row-h: 52px;
+  --h-sm: 24px;
+  --h-md: 28px;
+  --h-lg: 38px;
+  --row-h: 60px;
 
   --fs-xs: 10.5px;
-  --fs-sm: 11px;
-  --fs-md: 11.5px;
-  --fs-base: 12.5px;
+  --fs-sm: 12px;
+  --fs-md: 12px;
+  --fs-base: 13px;
   --fs-lg: 13px;
   --fs-xl: 14px;
   --fs-spot: 19px;
@@ -101,12 +102,15 @@
     --border-soft: #e4e4e9;
     --text: #1f1f23;
     --text-dim: #61616b;
-    --text-faint: #8b8b94;
-    --accent: #2f6fdb;
+    --text-faint: #686976;
+    --accent: #245fca;
     --accent-ink: #ffffff;
-    --k-image: #2f7fce;
-    --k-video: #9b5fb2;
-    --k-document: #4e8f45;
+    --ok: #227549;
+    --warn: #925500;
+    --error: #b33531;
+    --k-image: #2466b5;
+    --k-video: #8949a2;
+    --k-document: #397533;
     --k-code: #2f8f90;
     --k-audio: #b07a34;
     --k-other: #7a7a82;
@@ -234,6 +238,12 @@ textarea {
   position: relative;
 }
 
+.shell.sidebar-hidden {
+  grid-template-columns: minmax(0, 1fr) clamp(280px, 30%, 360px);
+}
+.sidebar-hidden .sidebar {
+  display: none;
+}
 .sidebar {
   display: flex;
   flex-direction: column;
@@ -251,9 +261,9 @@ textarea {
 }
 
 .brand-name {
-  font-size: var(--fs-xl);
-  font-weight: 600;
-  letter-spacing: 0.2px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.4px;
 }
 
 .brand-sub {
@@ -394,6 +404,8 @@ textarea {
 }
 
 .icon-btn {
+  padding: 0;
+  flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -596,6 +608,7 @@ textarea {
 }
 
 .note {
+  overflow-wrap: anywhere;
   display: flex;
   align-items: flex-start;
   gap: var(--sp-3);
@@ -661,10 +674,11 @@ textarea {
   opacity: 0.55;
 }
 .root-check input {
+  cursor: pointer;
   accent-color: var(--accent);
 }
 .root-glyph {
-  color: var(--text-faint);
+  color: var(--accent);
   margin-top: var(--sp-1);
 }
 .root-text {
@@ -750,9 +764,20 @@ textarea {
 }
 /* padding-top = .card gap, so the hairline sits mid-interval. Same for the
    other two card dividers below. */
-.btn-grid-quiet {
-  padding-top: var(--sp-4);
+details.maintenance {
   border-top: 1px solid var(--border-soft);
+  padding-top: var(--sp-4);
+  font-size: var(--fs-md);
+}
+.maintenance summary {
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.maintenance > div {
+  margin-top: var(--sp-5);
+}
+.maintenance summary:hover {
+  color: var(--accent);
 }
 .inline-field {
   display: flex;
@@ -996,10 +1021,11 @@ textarea {
   flex-direction: column;
   min-height: 0;
   flex: 1;
-  padding: var(--sp-5) var(--sp-6) 0;
+  padding: var(--sp-7) var(--sp-6) var(--sp-6);
   gap: var(--sp-4);
 }
 .search-top {
+  flex: none;
   display: flex;
   gap: var(--sp-4);
   align-items: center;
@@ -1013,12 +1039,10 @@ textarea {
 }
 .search-input-icon {
   position: absolute;
-  left: var(--sp-5);
-  color: var(--text-faint);
+  left: var(--sp-6);
+  color: var(--text-dim);
   pointer-events: none;
 }
-/* 30px clears the leading icon; 64px clears the trailing ⌘K chip and its
-   hover button, which sit at --sp-5 and 40px from the right edge. */
 .search-input {
   flex: 1;
   /* An <input> has an intrinsic ~20-character width, and a flex item's default
@@ -1026,11 +1050,15 @@ textarea {
      header out at the narrow end of the window. */
   min-width: 0;
   height: var(--h-lg);
-  padding: 0 64px 0 30px;
+  padding: 0 48px 0 36px;
+  font-size: var(--fs-xl);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  background: var(--bg-input);
+  background: var(--bg-panel);
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.search-input::placeholder {
+  color: var(--text-faint);
 }
 .search-input:focus {
   border-color: var(--accent);
@@ -1039,9 +1067,9 @@ textarea {
 }
 .search-input-clear {
   position: absolute;
-  right: 40px;
-  width: 20px;
-  height: 20px;
+  right: var(--sp-4);
+  width: 24px;
+  height: 24px;
   border: 0;
   border-radius: 50%;
   background: transparent;
@@ -1064,12 +1092,44 @@ textarea {
   padding: 0 var(--sp-2);
   pointer-events: none;
 }
+.side-toggle {
+  width: var(--h-lg);
+  height: var(--h-lg);
+  color: var(--text-dim);
+}
+.media-toggle {
+  height: var(--h-lg);
+  background: var(--bg-panel);
+}
+.media-toggle[aria-expanded="true"],
+.filter-toggle[aria-expanded="true"],
+.chip-active {
+  color: var(--accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-line);
+}
 .search-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-3);
 }
+.search-actions .filter-group {
+  flex-wrap: wrap;
+  margin-right: auto;
+}
+.search-actions .chip {
+  font-size: var(--fs-sm);
+  padding: 0 var(--sp-4);
+  border-radius: var(--radius-sm);
+}
+.search-actions .chip:not(.chip-active) {
+  border-color: transparent;
+}
 .filters {
+  padding: var(--sp-4);
+  border-radius: var(--radius-md);
+  background: var(--bg-raised);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1085,6 +1145,8 @@ textarea {
   color: var(--text-faint);
 }
 .filter-clear {
+  margin-left: auto;
+  white-space: nowrap;
   border: 0;
   background: transparent;
   color: var(--accent);
@@ -1110,20 +1172,27 @@ textarea {
   flex: 1;
   min-width: 0;
 }
+.search-notices {
+  display: grid;
+  gap: var(--sp-3);
+  max-height: 24vh;
+  overflow: auto;
+}
 .results-head {
   display: flex;
   align-items: center;
   gap: var(--sp-4);
-  padding: 0 var(--sp-1);
-  min-height: var(--h-tag);
+  padding: var(--sp-2) var(--sp-1) 0;
+  min-height: var(--h-sm);
 }
 .results-count {
-  font-size: var(--fs-md);
-  color: var(--text-dim);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 45%;
+  max-width: 52%;
 }
 .results-meta,
 .results-loading {
@@ -1150,20 +1219,25 @@ textarea {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
-.results-foot {
-  padding: var(--sp-3) var(--sp-1) var(--sp-4);
-  font-size: var(--fs-sm);
+.results > .empty {
+  justify-content: center;
+  min-height: 100%;
+  border: 0;
+}
+.results > .empty .empty-title {
+  color: var(--text);
+  font-size: var(--fs-xl);
+  font-weight: 600;
 }
 
 /* ------------------------------------------------------------------ result rows */
 
 .row {
   display: flex;
-  /* 6px vertical padding + the 40px thumb lands exactly on --row-h. */
-  gap: var(--sp-4);
+  gap: var(--sp-5);
   align-items: flex-start;
   min-height: var(--row-h);
-  padding: var(--sp-3) var(--sp-4);
+  padding: var(--sp-5);
   border-radius: var(--radius-md);
   cursor: default;
   border: 1px solid transparent;
@@ -1215,8 +1289,8 @@ textarea {
   min-width: 0;
 }
 .row-name {
-  font-size: var(--fs-base);
-  font-weight: 500;
+  font-size: var(--fs-xl);
+  font-weight: 550;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1240,6 +1314,7 @@ textarea {
   background: var(--video-fill);
 }
 .row-snippet {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--fs-md);
   color: var(--text-dim);
@@ -1320,6 +1395,47 @@ textarea {
   display: flex;
   flex-direction: column;
 }
+.pane-idle {
+  align-items: center;
+  justify-content: center;
+}
+.pane-guide {
+  text-align: center;
+  width: 76%;
+  color: var(--text-dim);
+}
+.pane-guide > svg {
+  color: var(--accent);
+}
+.pane-guide .empty {
+  border: none;
+}
+.pane-guide .empty-title {
+  font-weight: 600;
+  color: var(--text);
+}
+.pane-guide dl {
+  font-size: var(--fs-sm);
+  margin: 0;
+  border-top: 1px solid var(--border-soft);
+  padding: var(--sp-4) 0;
+}
+.pane-guide dl div {
+  display: flex;
+  justify-content: space-between;
+  padding: var(--sp-2);
+}
+.pane-guide dd {
+  margin: 0;
+}
+.pane-guide kbd {
+  display: inline-block;
+  padding: 0 var(--sp-3);
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+  font-family: var(--font);
+}
 .pane-scroll {
   flex: 1;
   min-height: 0;
@@ -1329,8 +1445,11 @@ textarea {
   flex-direction: column;
   gap: var(--sp-5);
 }
+.pane-scroll > * {
+  flex-shrink: 0;
+}
 .pane-preview {
-  height: 168px;
+  height: clamp(126px, 23vh, 220px);
   border-radius: var(--radius-md);
   border: 1px solid var(--border-soft);
   background: var(--bg-input);
@@ -1341,7 +1460,8 @@ textarea {
 .pane-preview img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  min-height: 0;
+  object-fit: contain;
 }
 .pane-preview-empty {
   display: flex;
@@ -1499,7 +1619,31 @@ textarea {
   }
 }
 
+dialog.sheet-backdrop,
+dialog.player-backdrop {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: none;
+  color: inherit;
+  overflow: hidden;
+}
+dialog:not([open]) {
+  display: none;
+}
+dialog::backdrop {
+  background: transparent;
+}
+.sheet-status {
+  flex-shrink: 0;
+  max-height: 24vh;
+  overflow: auto;
+  padding: var(--sp-4) var(--sp-6);
+}
 .sheet-backdrop {
+  padding: 0;
   position: fixed;
   inset: 0;
   background: var(--scrim);
@@ -1604,6 +1748,9 @@ html[data-window='spotlight'] body {
 /* The floating card paints its own translucent surface, so it carries its own
    palette: everything inside reads these instead of a per-scheme rgba. */
 .spot-card {
+  display: flex;
+  flex-direction: column;
+  max-height: 546px;
   --spot-line: rgba(255, 255, 255, 0.09);
   --spot-hover: rgba(255, 255, 255, 0.08);
   --spot-active: rgba(74, 141, 245, 0.28);
@@ -1627,6 +1774,14 @@ html[data-window='spotlight'] body {
   }
 }
 /* --sp-6 is the column every row, chip and note in this card aligns to. */
+.spot-card > :not(.spot-list) {
+  flex-shrink: 0;
+}
+.spot-card > .note,
+.spot-card > .model-prompt {
+  max-height: 100px;
+  overflow: auto;
+}
 .spot-input-row {
   display: flex;
   align-items: center;
@@ -1652,7 +1807,7 @@ html[data-window='spotlight'] body {
 }
 .spot-input::placeholder {
   color: currentColor;
-  opacity: 0.4;
+  opacity: 0.65;
 }
 .spot-input:focus {
   outline: none;
@@ -1765,8 +1920,8 @@ html[data-window='spotlight'] body {
 .spot-hints {
   display: flex;
   gap: var(--sp-5);
-  font-size: var(--fs-xs);
-  opacity: 0.5;
+  font-size: var(--fs-md);
+  opacity: 0.72;
   white-space: nowrap;
   overflow: hidden;
 }
@@ -1812,7 +1967,14 @@ html[data-window='spotlight'] body {
 
 @media (max-width: 1100px) {
   .shell {
-    grid-template-columns: 248px minmax(320px, 1fr) 280px;
+    grid-template-columns: 244px minmax(0, 1fr) 264px;
+  }
+  .shell:not(.sidebar-hidden) .media-toggle span,
+  .shell:not(.sidebar-hidden) .row-side {
+    display: none;
+  }
+  .shell:not(.sidebar-hidden) .search-actions .chip {
+    padding: 0 var(--sp-3);
   }
 }
 
@@ -1952,4 +2114,13 @@ html[data-window='spotlight'] body {
 .spot-image-clear:hover {
   opacity: 1;
   background: var(--spot-hover);
+}
+
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }

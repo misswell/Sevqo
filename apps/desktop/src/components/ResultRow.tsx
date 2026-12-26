@@ -48,14 +48,15 @@ export const ResultRow = memo(function ResultRow({
   handlers: RowHandlers;
 }): ReactElement {
   const [ref, inView] = useInView<HTMLDivElement>();
-  const thumb = useThumb(hit.fileId, inView);
   const wantsThumb = hit.kind === 'image' || hit.kind === 'video';
+  const thumb = useThumb(hit.fileId, wantsThumb && inView);
   const moments = hit.moments.slice(0, 3);
 
   return (
     <div
       ref={ref}
       className={`row${selected ? ' row-selected' : ''}`}
+      id={'result-' + hit.fileId}
       data-index={index}
       role="option"
       aria-selected={selected}
@@ -85,7 +86,7 @@ export const ResultRow = memo(function ResultRow({
 
       <div className="row-body">
         <div className="row-title-line">
-          <span className="row-name">{hit.name}</span>
+          <span className="row-name" title={hit.name}>{hit.name}</span>
           {hit.channel !== 'keyword' ? (
             <span className={`row-channel channel-${hit.channel}`}>{labels.channels[hit.channel]}</span>
           ) : null}
@@ -121,11 +122,11 @@ export const ResultRow = memo(function ResultRow({
         ) : null}
       </div>
 
-      <div className="row-side">
+      {hit.score !== 0 && <div className="row-side">
         <span className="row-score mono" title={labels.detail.score}>
           {formatScore(hit.score)}
         </span>
-      </div>
+      </div>}
     </div>
   );
 });

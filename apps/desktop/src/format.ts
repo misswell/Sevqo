@@ -178,13 +178,13 @@ const MB_UNITS = MB;
 export function sizeRange(index: number): [number | null, number | null] {
   switch (index) {
     case 1:
-      return [null, MB_UNITS];
+      return [null, MB_UNITS - 1];
     case 2:
-      return [MB_UNITS, 10 * MB_UNITS];
+      return [MB_UNITS, 10 * MB_UNITS - 1];
     case 3:
       return [10 * MB_UNITS, 100 * MB_UNITS];
     case 4:
-      return [100 * MB_UNITS, null];
+      return [100 * MB_UNITS + 1, null];
     default:
       return [null, null];
   }

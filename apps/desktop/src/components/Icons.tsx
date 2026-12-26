@@ -219,3 +219,11 @@ export function KindIcon({ kind, ...p }: Props & { kind: Kind }): ReactElement {
   const Cmp = kindIcons[kind] ?? FileIcon;
   return <Cmp {...p} />;
 }
+
+export function SidebarIcon(p: Props): ReactElement {
+  return svg(<><rect x="1.5" y="2" width="13" height="12" rx="2" /><path d="M6 2v12" /></>, p);
+}
+
+export function FilterIcon(p: Props): ReactElement {
+  return svg(<path d="M2 4h3m4 0h5M7 2v4M2 12h6m4 0h2m-4-2v4" />, p);
+}

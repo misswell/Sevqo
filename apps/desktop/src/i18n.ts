@@ -43,7 +43,15 @@ export const labels = {
     noResult: '没有匹配的文件',
   },
   search: {
-    placeholder: '搜索图片、视频、文档…可以直接描述内容',
+    placeholder: '搜索文件名、正文或描述画面…',
+    media: '图片或视频',
+    keyboard: '用 ↑ ↓ 选择文件',
+    noScope: '搜索范围已全部停用',
+    enableScope: '在侧栏勾选要搜索的文件夹。',
+    noFiles: '还没有可搜索的文件',
+    startIndex: '在侧栏启动索引，完成后即可在这里搜索。',
+    showSidebar: '展开侧栏',
+    hideSidebar: '收起侧栏',
     semanticOn: '语义',
     semanticOff: '仅关键词',
     semanticHint: '开启后同时走向量检索，关闭则只用关键词',
@@ -55,7 +63,7 @@ export const labels = {
       active
         ? `关键词 ${Math.round(kw)} 毫秒 · 语义 ${Math.round(sm)} 毫秒`
         : `关键词 ${Math.round(kw)} 毫秒`,
-    emptyIntro: '输入内容开始搜索，下面是最近索引到的文件。',
+
     emptyNoResult: '没有匹配结果',
     emptyNoResultHint: '换个说法，或放宽类型与时间筛选。',
     errorTitle: '搜索失败',
@@ -65,7 +73,7 @@ export const labels = {
     imageModeClear: '退出以图搜图',
     videoModeClear: '退出视频片段搜索',
     imagePathPlaceholder: '本机图片或视频路径，如 ~/Pictures/ref.jpg',
-    imageSearchButton: '用语义搜索这个文件',
+    imageSearchButton: '搜索相似',
     mediaDropHint: '松开：搜索相似内容',
     mediaDropIgnored: '拖入的不能用作查询，支持 jpg / png / heic / webp / mp4 / mov 等图片或视频',
     imageKinds: '限定类型',
@@ -82,6 +90,7 @@ export const labels = {
   },
   sidebar: {
     scope: '搜索范围',
+    maintenance: '索引维护与统计',
     index: '索引状态',
     model: '模型',
     settings: '设置',
@@ -94,6 +103,7 @@ export const labels = {
     add: '添加文件夹',
     empty: '还没有添加搜索范围',
     emptyHint: '添加一个常用目录后即可开始索引。',
+    rescan: '重新扫描此文件夹',
     lastScan: '上次扫描',
     neverScanned: '未扫描',
     confirmRemove: (name: string) => `确认移除「${name}」？索引记录会一并删除。`,
@@ -309,6 +319,7 @@ export const labels = {
     updateCheckHint: '只在后台询问一次，发现新版本才提示。',
     invalidNumber: '请输入有效数字',
     discard: '放弃修改',
+    discardConfirm: '还有未保存的设置，确定要放弃修改吗？',
   },
   flash: {
     scan: (queued: number) => `扫描完成，新增 ${queued} 个待索引项`,

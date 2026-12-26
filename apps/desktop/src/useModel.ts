@@ -25,26 +25,35 @@ export function useModel(): ModelGate {
   const [model, setModel] = useState<ModelInfo | null>(null);
   const [download, setDownload] = useState<DownloadProgress | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const refreshSeq = useRef(0);
+  const downloadEventSeq = useRef(0);
+  const actionSeq = useRef(0);
+  const busyCount = useRef(0);
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    if (!alive.current) return;
+    const seq = ++refreshSeq.current;
+    const downloadSeq = downloadEventSeq.current;
     try {
       const info = await api.modelStatus();
-      if (!alive.current) return;
+      if (!alive.current || seq !== refreshSeq.current) return;
       setModel(info);
+      setRefreshError(null);
       // 收尾那一帧可能整条漏掉（窗口藏着）：以 `downloading` 为准，别让进度条停在半路。
-      if (!info.downloading) setDownload(null);
+      if (!info.downloading && downloadSeq === downloadEventSeq.current) setDownload(null);
     } catch (e) {
-      if (alive.current) setError(errorText(e));
+      if (alive.current && seq === refreshSeq.current) setRefreshError(errorText(e));
     }
   }, []);
 
@@ -52,10 +61,14 @@ export function useModel(): ModelGate {
     void refresh();
     const unsubs = [
       onModelProgress((p) => {
-        if (alive.current) setDownload(p);
+        if (!alive.current) return;
+        downloadEventSeq.current += 1;
+        setDownload(p);
       }),
       onModelState((s) => {
         if (!alive.current) return;
+        setActionError(null);
+        setRefreshError(null);
         setDownload(null);
         setNote(s.note || null);
         void refresh();
@@ -72,9 +85,21 @@ export function useModel(): ModelGate {
   // 平时不轮询：别的窗口把权重下完了，回到前台就得问一次，否则这条提示一直挂着。
   useOnVisible(() => void refresh());
 
+  const beginBusy = useCallback(() => {
+    busyCount.current += 1;
+    if (alive.current) setBusy(true);
+  }, []);
+
+  const endBusy = useCallback(() => {
+    busyCount.current = Math.max(0, busyCount.current - 1);
+    if (alive.current) setBusy(busyCount.current > 0);
+  }, []);
+
   const start = useCallback(async () => {
-    setBusy(true);
-    setError(null);
+    const seq = ++actionSeq.current;
+    beginBusy();
+    setActionError(null);
+    setRefreshError(null);
     setNote(null);
     setDownload(null);
     try {
@@ -82,29 +107,32 @@ export function useModel(): ModelGate {
       // 后端已接手：立刻把 downloading 问回来，否则首帧事件漏掉就没人再刷新。
       await refresh();
     } catch (e) {
-      if (alive.current) setError(errorText(e));
+      if (alive.current && seq === actionSeq.current) setActionError(errorText(e));
     } finally {
-      if (alive.current) setBusy(false);
+      endBusy();
     }
-  }, [refresh]);
+  }, [beginBusy, endBusy, refresh]);
 
   const cancel = useCallback(async () => {
-    setBusy(true);
+    const seq = ++actionSeq.current;
+    beginBusy();
+    setActionError(null);
+    setRefreshError(null);
     try {
       await api.modelDownloadCancel();
       await refresh();
     } catch (e) {
-      if (alive.current) setError(errorText(e));
+      if (alive.current && seq === actionSeq.current) setActionError(errorText(e));
     } finally {
-      if (alive.current) setBusy(false);
+      endBusy();
     }
-  }, [refresh]);
+  }, [beginBusy, endBusy, refresh]);
 
   return {
     model,
     download,
     note,
-    error,
+    error: actionError ?? refreshError,
     busy,
     incomplete: !!model && !model.status.complete,
     downloading: !!model?.downloading || !!download,

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react';
+import { useCallback, useMemo, useRef, useState, type ReactElement } from 'react';
 
 import type { Settings } from '../types';
 import { labels } from '../i18n';
 import { CloseIcon } from './Icons';
 import { Btn, Note, SectionTitle, TextInput, Toggle } from './ui';
 import { ModelPrompt } from './ModelPrompt';
+import { ModalDialog } from './ModalDialog';
 
 const MB = 1024 * 1024;
 
@@ -101,26 +102,48 @@ export interface SettingsSheetProps {
 export function SettingsSheet({ settings, busy, indexing, onClose, onSave }: SettingsSheetProps): ReactElement {
   const [draft, setDraft] = useState<Draft>(() => toDraft(settings));
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  const [saving, setSaving] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   const set = useCallback(<K extends keyof Draft>(key: K, value: Draft[K]) => {
+    setConfirmDiscard(false);
+    setError(null);
+    restoreFocusRef.current = null;
     setDraft((d) => ({ ...d, [key]: value }));
   }, []);
 
   const dirty = useMemo(() => JSON.stringify(draft) !== JSON.stringify(toDraft(settings)), [draft, settings]);
 
+  const cancelDiscard = useCallback(() => {
+    const target = restoreFocusRef.current;
+    restoreFocusRef.current = null;
+    setConfirmDiscard(false);
+    queueMicrotask(() => {
+      if (target?.isConnected) target.focus({ preventScroll: true });
+      else closeButtonRef.current?.focus();
+    });
+  }, []);
+
+  const requestClose = useCallback(() => {
+    if (saving) return;
+    if (confirmDiscard) {
+      cancelDiscard();
+      return;
+    }
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    const active = document.activeElement;
+    restoreFocusRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : closeButtonRef.current;
+    setConfirmDiscard(true);
+  }, [cancelDiscard, confirmDiscard, dirty, onClose, saving]);
+
   const submit = useCallback(async () => {
+    if (saving) return;
     setError(null);
     const bad = numericFields.filter((f) => num(draft[f.key] as string, f.min) == null).map((f) => f.label);
     if (bad.length > 0) {
@@ -154,14 +177,21 @@ export function SettingsSheet({ settings, busy, indexing, onClose, onSave }: Set
       excludePathPrefixes: list(draft.excludePathPrefixes),
       globalShortcut: draft.globalShortcut.trim() || settings.globalShortcut,
     };
-    const failure = await onSave(next);
-    if (failure) {
-      setError(failure);
-      return;
+    setSaving(true);
+    try {
+      const failure = await onSave(next);
+      if (failure) {
+        setError(failure);
+        setSaving(false);
+        return;
+      }
+      setSaving(false);
+      onClose();
+    } catch (e) {
+      setError(`${labels.common.errorPrefix}${e instanceof Error ? e.message : String(e)}`);
+      setSaving(false);
     }
-    setSaved(true);
-    onClose();
-  }, [draft, onClose, onSave, settings]);
+  }, [draft, onClose, onSave, saving, settings]);
 
   const numField = (key: keyof Draft, label: string, hint?: string) => (
     <label className="field" key={key}>
@@ -178,11 +208,19 @@ export function SettingsSheet({ settings, busy, indexing, onClose, onSave }: Set
   );
 
   return (
-    <div className="sheet-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <section className="sheet" role="dialog" aria-label={labels.settings.title} aria-modal="true">
+    <ModalDialog backdropClassName="sheet-backdrop" label={labels.settings.title} onRequestClose={requestClose}>
+      <section className="sheet">
         <header className="sheet-head">
           <SectionTitle>{labels.settings.title}</SectionTitle>
-          <button type="button" className="icon-btn" onClick={onClose} title={labels.common.close}>
+          <button
+            ref={closeButtonRef}
+            type="button"
+            className="icon-btn"
+            onClick={requestClose}
+            title={labels.common.close}
+            aria-label={labels.common.close}
+            disabled={saving}
+          >
             <CloseIcon size={14} />
           </button>
         </header>
@@ -325,21 +363,43 @@ export function SettingsSheet({ settings, busy, indexing, onClose, onSave }: Set
               <TextInput value={draft.globalShortcut} onChange={(v) => set('globalShortcut', v)} mono />
             </label>
           </div>
-
-          {indexing && dirty ? <Note>{labels.settings.indexingBlocked}</Note> : null}
-          {error ? <Note tone="error">{error}</Note> : null}
-          {saved ? <Note>{labels.settings.saved}</Note> : null}
         </div>
 
+        {confirmDiscard || (indexing && dirty) || error ? (
+          <div className="sheet-status" aria-live={error ? 'assertive' : 'polite'}>
+            {confirmDiscard ? <Note tone="error">{labels.settings.discardConfirm}</Note> : null}
+            {indexing && dirty ? <Note>{labels.settings.indexingBlocked}</Note> : null}
+            {error ? <Note tone="error">{error}</Note> : null}
+          </div>
+        ) : null}
+
         <footer className="sheet-foot">
-          <Btn tone="ghost" onClick={onClose}>
-            {labels.settings.discard}
-          </Btn>
-          <Btn tone="primary" onClick={() => void submit()} disabled={busy || !dirty || indexing}>
-            {labels.common.save}
-          </Btn>
+          {confirmDiscard ? (
+            <>
+              <button type="button" className="btn btn-ghost" onClick={cancelDiscard} autoFocus>
+                {labels.common.cancel}
+              </button>
+              <Btn tone="danger" onClick={onClose} disabled={saving}>
+                {labels.settings.discard}
+              </Btn>
+            </>
+          ) : (
+            <>
+              <Btn tone="ghost" onClick={onClose} disabled={saving}>
+                {dirty ? labels.settings.discard : labels.common.close}
+              </Btn>
+              <Btn
+                tone="primary"
+                onClick={() => void submit()}
+                disabled={busy || saving || !dirty || indexing}
+                title={indexing ? labels.settings.indexingBlocked : undefined}
+              >
+                {labels.common.save}
+              </Btn>
+            </>
+          )}
         </footer>
       </section>
-    </div>
+    </ModalDialog>
   );
 }

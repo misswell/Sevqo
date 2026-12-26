@@ -54,6 +54,7 @@ export function ModelCard({
 
   const st = statusOf(model, download);
   const status = model?.status ?? null;
+  const downloading = !!model?.downloading || !!download;
   const showOverall = !!download && download.overallTotal > 0;
 
   return (
@@ -124,17 +125,20 @@ export function ModelCard({
       ) : null}
 
       <div className="btn-grid">
-        <Btn small tone="primary" onClick={() => void onDownload()} disabled={busy || !!model?.downloading}>
-          <DownloadIcon size={12} />
-          <span>{labels.model.download}</span>
-        </Btn>
-        <Btn small onClick={() => void onCancelDownload()} disabled={busy || !model?.downloading}>
-          {labels.model.cancelDownload}
-        </Btn>
-        <Btn small tone="ghost" onClick={() => void onVerify()} disabled={busy}>
+        {downloading ? (
+          <Btn small onClick={() => void onCancelDownload()} disabled={busy}>
+            {labels.model.cancelDownload}
+          </Btn>
+        ) : status && !status.complete ? (
+          <Btn small tone="primary" onClick={() => void onDownload()} disabled={busy}>
+            <DownloadIcon size={12} />
+            <span>{status.resumeBytes ? labels.model.resumeDownload : labels.model.download}</span>
+          </Btn>
+        ) : null}
+        <Btn small tone="ghost" onClick={() => void onVerify()} disabled={busy || downloading || !status}>
           {labels.model.verify}
         </Btn>
-        <Btn small tone="ghost" onClick={() => void loadRuntime()} disabled={busy}>
+        <Btn small tone="ghost" onClick={() => void loadRuntime()} disabled={busy || !model?.ready}>
           {labels.model.runtimeLoad}
         </Btn>
       </div>

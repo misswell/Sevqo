@@ -302,3 +302,12 @@
 - v0.1.11 内容 = 0.1.8（向量损坏边界/压缩语义/keyword_only/moments 精确查询/排除对账/模型绑定）+ 0.1.9（IntegrityChecker/延迟清理/连续写入/门禁转硬）+ 0.1.10（P2 清尾）+ 0.1.11（BLAKE3 指纹/scope_rules_hash/截断状态 UI）。
 - 复核 7 个产物：双架构 dmg 挂载后包内 `Sevqo.app` `The validate action worked!`、`lipo -archs` 分别 arm64/x86_64、`CFBundleShortVersionString` 0.1.11；双更新包 minisign 验签 `Signature and comment signature verified`（trusted comment `version:0.1.11`）；`latest.json` 版本 0.1.11、notes 非空、双平台签名与 `.sig` 逐字一致。
 - 运维提示：runner 以 `nohup ./run.sh` 方式常驻；Mac 重启后需重新执行 `cd ~/actions-runner && ./run.sh`（或自行 `sudo ./svc.sh install` 装成系统服务）。
+
+## 2026-12-26 · v0.1.12 发版前回归
+
+- 真实图片索引曾在向量写入后丢掉成功记录，文件误报「模型未返回向量」。用 `cargo run -p sevqo-engine --example smoke -- <语料目录>` 检查图片可见、以图搜图第一名和重开后搜索。对首次失败库的副本执行修复 SQL，32 条误报全部恢复，8 条未激活映射保持不变，向量文件摘要不变，重复执行影响 0 行。`db::tests::reopen_repairs_false_failed_image_with_valid_live_vector` 和 `reopen_leaves_other_failures_and_inactive_image_rows_alone` 覆盖重开修复和不应修复的情况。
+- 暂停时取消曾漏发 Idle，进度总数也会一直为零。`cancel_while_paused_emits_idle_and_preserves_queue`、`progress_frames_keep_the_running_totals` 和 `max_files_limits_the_pass` 检查恢复、总数和上限。真实测试暂停取消后 134 个文件均保留在队列中。
+- 模型下载脚本曾跟随 main 且只凭长度接受本地文件。`python3 -m unittest discover -s tools -p 'test_fetch_model.py'` 的 9 项检查覆盖固定版本、哈希、续传和原文件保护。真实模型 14 个文件均匹配 Rust 清单，推理模块的 4 项 pytest 通过。
+- 在仓库外启动 smoke，使用内嵌的 7 个模块、独立 Python 3.12、EmbeddingGemma 2（MPS、bfloat16、512 维）。128 张 Flickr30k-CN 照片、项目文档与源码、Markdown、GBK 文本、PDF 和 40 秒合成视频共 134 个文件。初测环境中途缺失 av 和 pypdf，改用独立依赖目录并加强空切片和跳过文件断言。最终空库重测 22 项通过，0 失败、0 跳过，128 个图片向量、24 个文本向量、3 个视频片段向量，重扫新增 0 条。视频自匹配带 3 个时间点，目录停用与恢复、重开检索、子进程退出、SQLite 完整性均通过。
+- `SEVQO_SMOKE_CAPTIONS` 使用语料目录外的 256 条中文人工标注，在上述 128 张照片内逐条检索。R@1 232/256，R@5 255/256，R@10 256/256。该子集与 README 中的千图基准规模不同。
+- `cd apps/desktop && npm run test:ui` 在 Chrome 通过，覆盖主窗口、窄窗口、悬浮搜索、筛选、键盘和异步状态。界面测试使用模拟 IPC。已安装旧版本原地升级、系统快捷键和离线首次启动仍需单独验收。

@@ -464,8 +464,10 @@ impl Indexer {
             queued: self.db.pending_count(&kinds).unwrap_or(0),
             ..Default::default()
         };
+        let limit = max_files.map_or(u64::MAX, |n| n as u64);
+        live.total_estimate = live.queued.min(limit);
         let _ = self.emit.try_send(live.clone());
-        loop {
+        'index: loop {
             if self.control.is_cancelled() {
                 break;
             }
@@ -476,8 +478,7 @@ impl Indexer {
                 });
                 std::thread::sleep(Duration::from_millis(300));
                 if self.control.is_cancelled() {
-                    sum.ms = started.elapsed().as_secs_f64() * 1000.0;
-                    return Ok(sum);
+                    break 'index;
                 }
             }
             let processed = sum.done + sum.failed + sum.skipped;
@@ -509,6 +510,8 @@ impl Indexer {
                     live.failed = sum.failed;
                     live.skipped = sum.skipped;
                     live.queued = self.db.pending_count(&kinds).unwrap_or(live.queued);
+                    live.total_estimate =
+                        (sum.done + sum.failed + sum.skipped + live.queued).min(limit);
                     live.elapsed_s = ms;
                     live.images_per_min = if ms > 1.0 {
                         sum.done as f64 / (ms / 60.0)
@@ -546,6 +549,7 @@ impl Indexer {
         let _ = self.emit.try_send(Progress {
             phase: Phase::Idle,
             discovered: live.discovered,
+            total_estimate: live.total_estimate,
             queued: live.queued,
             done: sum.done,
             failed: sum.failed,
@@ -710,20 +714,15 @@ impl Indexer {
                 }
             }
             // 本文件的全部子批都结算完，才用单元终态聚合文件状态并计数。
-            for fo in &outcomes {
+            for mut fo in outcomes {
                 let entry = remaining.entry(fo.file_id).or_insert(0);
                 *entry = entry.saturating_sub(fo.total);
                 if *entry > 0 {
                     continue;
                 }
-                let synthetic = FileOutcome {
-                    file_id: fo.file_id,
-                    ok_units: vec![],
-                    failed_units: vec![],
-                    total: 0,
-                    err: first_error.get(&fo.file_id).cloned(),
-                };
-                let (state, note) = aggregate_file_state(&self.db, fo.file_id, &synthetic)?;
+                // 图片没有分片记录，必须保留本次成功写入的唯一向量。
+                fo.err = first_error.remove(&fo.file_id);
+                let (state, note) = aggregate_file_state(&self.db, fo.file_id, &fo)?;
                 match state {
                     FileState::Done => out.done += 1,
                     FileState::Failed => out.failed += 1,
@@ -1195,6 +1194,7 @@ mod tests {
         drop(idx);
         let frames: Vec<Progress> = rx.iter().collect();
         for f in &frames {
+            assert_eq!(f.total_estimate, 4);
             assert_eq!(f.discovered, 4, "每一帧都要带总数: {f:?}");
         }
         let running: Vec<&Progress> = frames
@@ -1310,6 +1310,28 @@ mod tests {
     }
 
     #[test]
+    fn cancel_while_paused_emits_idle_and_preserves_queue() {
+        let h = harness();
+        h.db.add_root(&h.dir.path().to_string_lossy(), "test")
+            .unwrap();
+        add_doc(&h, "paused.md", "待索引");
+        let (idx, rx) = indexer(&h, text_settings());
+        let control = idx.control();
+        control.pause();
+        let worker = std::thread::spawn(move || idx.run(Mode::TextOnly, None));
+        let phase = || rx.recv_timeout(Duration::from_secs(5)).unwrap().phase;
+        assert_eq!(phase(), Phase::Indexing);
+        assert_eq!(phase(), Phase::Paused);
+        control.cancel();
+        assert_eq!(worker.join().unwrap().unwrap().done, 0);
+        let last = rx.try_iter().last().unwrap();
+        assert_eq!(last.phase, Phase::Idle);
+        assert_eq!((last.total_estimate, last.queued), (1, 1));
+        let (next, _) = indexer(&h, text_settings());
+        assert_eq!(next.run(Mode::TextOnly, None).unwrap().done, 1);
+    }
+
+    #[test]
     fn max_files_limits_the_pass() {
         let h = harness();
         h.db.add_root(&h.dir.path().to_string_lossy(), "test")
@@ -1317,8 +1339,9 @@ mod tests {
         for i in 0..6 {
             add_doc(&h, &format!("m{i}.md"), "内容内容");
         }
-        let (idx, _rx) = indexer(&h, text_settings());
+        let (idx, rx) = indexer(&h, text_settings());
         let sum = idx.run(Mode::TextOnly, Some(2)).unwrap();
+        assert_eq!(rx.try_iter().last().unwrap().total_estimate, 2);
         assert_eq!(sum.done, 2);
         assert_eq!(h.db.pending(10, &[Kind::Document]).unwrap().len(), 4);
     }

@@ -352,6 +352,18 @@ impl Db {
             migrate(&mut c, path, version)?;
         }
         c.execute_batch(DDL)?;
+        // Older builds could commit a valid image vector and then synthesize a failure
+        // for the same file. Recover only when integrity's image ownership check passes.
+        c.execute(
+            "UPDATE file SET state='done', error=NULL
+             WHERE kind='image' AND state='failed' AND error='模型未返回向量'
+               AND EXISTS (
+                   SELECT 1 FROM vec_map m
+                   WHERE m.alive=1 AND m.target_kind='image'
+                     AND m.ref_id=m.file_id AND m.file_id=file.id
+               )",
+            [],
+        )?;
         // A crash mid-item must not leave rows stuck in `indexing` forever.
         c.execute("UPDATE file SET state='pending' WHERE state='indexing'", [])?;
         // Older builds only inserted FTS rows when a document had body text,
@@ -1510,7 +1522,8 @@ impl Db {
     /// Rows for a filter-only browse (empty query).
     pub fn recent_files(&self, req: &SearchRequest, limit: usize) -> Result<Vec<FileRecord>> {
         let g = self.write.lock().unwrap();
-        let mut sql = format!("SELECT {FILE_COLS} FROM file f WHERE f.state='done'");
+        let mut sql =
+            format!("SELECT {FILE_COLS} FROM file f WHERE f.state IN ('done','keyword_only')");
         let mut bind: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
         push_filters(&mut sql, &mut bind, req);
         sql.push_str(" ORDER BY f.mtime_ns DESC LIMIT ?");
@@ -2047,6 +2060,118 @@ mod tests {
             "重启必须恢复"
         );
         assert_eq!(db.pending(10, &[]).unwrap().len(), 1, "重新进入待处理队列");
+    }
+
+    #[test]
+    fn reopen_repairs_false_failed_image_with_valid_live_vector() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let image;
+        {
+            let db = Db::open(&path).unwrap();
+            let root = db.add_root("/tmp/photos", "照片").unwrap();
+            image = upsert(&db, root, "/tmp/photos/recovered.jpg", Kind::Image);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Image, image, image)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(image, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+        }
+
+        let db = Db::open(&path).unwrap();
+        let file = db.file(image).unwrap();
+        assert_eq!(file.state, FileState::Done);
+        assert_eq!(file.error, None);
+        assert_eq!(db.alive_vec_rows().unwrap(), 1, "已提交的向量映射必须保留");
+        assert!(
+            db.pending(10, &[]).unwrap().is_empty(),
+            "恢复后不该重新进入队列"
+        );
+    }
+
+    #[test]
+    fn reopen_leaves_other_failures_and_inactive_image_rows_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("i.sqlite");
+        let cases;
+        {
+            let db = Db::open(&path).unwrap();
+            let root = db.add_root("/tmp/photos", "照片").unwrap();
+
+            let staged = upsert(&db, root, "/tmp/photos/staged.jpg", Kind::Image);
+            db.reserve_vec_row(EmbedRowKind::Image, staged, staged)
+                .unwrap();
+            db.set_file_state(staged, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+
+            let other_error = upsert(&db, root, "/tmp/photos/other-error.jpg", Kind::Image);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Image, other_error, other_error)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(other_error, FileState::Failed, Some("嵌入失败"))
+                .unwrap();
+
+            let no_vector = upsert(&db, root, "/tmp/photos/no-vector.jpg", Kind::Image);
+            db.set_file_state(no_vector, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+
+            let wrong_kind = upsert(&db, root, "/tmp/photos/wrong-kind.jpg", Kind::Image);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Chunk, wrong_kind, wrong_kind)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(wrong_kind, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+
+            let mismatch_a = upsert(&db, root, "/tmp/photos/mismatch-a.jpg", Kind::Image);
+            let mismatch_b = upsert(&db, root, "/tmp/photos/mismatch-b.jpg", Kind::Image);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Image, mismatch_a, mismatch_b)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(mismatch_a, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+            db.set_file_state(mismatch_b, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+
+            let document = upsert(&db, root, "/tmp/photos/doc.md", Kind::Document);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Chunk, document, document)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(document, FileState::Failed, Some("模型未返回向量"))
+                .unwrap();
+
+            let stale = upsert(&db, root, "/tmp/photos/stale.jpg", Kind::Image);
+            let row = db
+                .reserve_vec_row(EmbedRowKind::Image, stale, stale)
+                .unwrap();
+            db.activate_vec_rows(&[row]).unwrap();
+            db.set_file_state(stale, FileState::Stale, Some("模型未返回向量"))
+                .unwrap();
+
+            cases = vec![
+                (staged, FileState::Failed, "模型未返回向量"),
+                (other_error, FileState::Failed, "嵌入失败"),
+                (no_vector, FileState::Failed, "模型未返回向量"),
+                (wrong_kind, FileState::Failed, "模型未返回向量"),
+                (mismatch_a, FileState::Failed, "模型未返回向量"),
+                (mismatch_b, FileState::Failed, "模型未返回向量"),
+                (document, FileState::Failed, "模型未返回向量"),
+                (stale, FileState::Stale, "模型未返回向量"),
+            ];
+        }
+
+        let db = Db::open(&path).unwrap();
+        for (id, state, error) in cases {
+            let file = db.file(id).unwrap();
+            assert_eq!(file.state, state);
+            assert_eq!(file.error.as_deref(), Some(error));
+        }
+        assert_eq!(db.alive_vec_rows().unwrap(), 5, "既有有效映射不得改动");
+        assert_eq!(db.dead_rows().unwrap(), 1, "未激活映射保持未激活");
     }
 
     /// 按 clip 精确查询且分批绑定参数：超过一批（400）也能全部返回，

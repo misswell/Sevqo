@@ -67,6 +67,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: rustfmt（阻塞）
         run: cargo fmt --check
+      - name: 模型下载清单、校验和续传回归
+        run: python3 -m unittest discover -s tools -p 'test_fetch_model.py'
       - name: Python 测试与 ruff
         run: |
           python3 -m venv .venv-ci
